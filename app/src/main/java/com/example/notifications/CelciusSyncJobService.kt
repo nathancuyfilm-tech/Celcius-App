@@ -14,6 +14,7 @@ import com.example.domain.TaskProgress
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Source
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +40,7 @@ class CelciusSyncJobService : JobService() {
             try {
                 val settings = prefsRepository.getNotificationSettings()
                 if (!settings.notificationsEnabled) {
+                    prefsRepository.recordBackgroundSyncStatus(System.currentTimeMillis(), "Notifikasi dimatikan")
                     return@launch
                 }
 
@@ -46,47 +48,48 @@ class CelciusSyncJobService : JobService() {
                 val db = FirebaseFirestore.getInstance(databaseId)
 
                 // Skip gracefully if the signed-in user hasn't claimed a class roster entry yet
-                val claimDoc = db.collection("identity_claims").document(uid).get().await()
+                val claimDoc = db.collection("identity_claims").document(uid).get(Source.SERVER).await()
                 if (!claimDoc.exists()) {
+                    prefsRepository.recordBackgroundSyncStatus(System.currentTimeMillis(), "Belum klaim identitas")
                     return@launch
                 }
 
                 val announcements = db.collection("announcements")
                     .whereEqualTo("classId", DEFAULT_CLASS_ID)
-                    .get()
+                    .get(Source.SERVER)
                     .await()
                     .toObjects(Announcement::class.java)
 
                 val assignments = db.collection("assignments")
                     .whereEqualTo("classId", DEFAULT_CLASS_ID)
-                    .get()
+                    .get(Source.SERVER)
                     .await()
                     .toObjects(Assignment::class.java)
 
                 val progressMap = db.collection("users")
                     .document(uid)
                     .collection("task_progress")
-                    .get()
+                    .get(Source.SERVER)
                     .await()
                     .toObjects(TaskProgress::class.java)
                     .associate { it.assignmentId to it.statusEnum() }
 
                 val schedules = db.collection("schedules")
                     .whereEqualTo("classId", DEFAULT_CLASS_ID)
-                    .get()
+                    .get(Source.SERVER)
                     .await()
                     .toObjects(ScheduleEntry::class.java)
 
                 val polls = db.collection("polls")
                     .whereEqualTo("classId", DEFAULT_CLASS_ID)
-                    .get()
+                    .get(Source.SERVER)
                     .await()
                     .toObjects(Poll::class.java)
 
                 val posts = if (settings.forumEnabled) {
                     db.collection("posts")
                         .whereEqualTo("classId", DEFAULT_CLASS_ID)
-                        .get()
+                        .get(Source.SERVER)
                         .await()
                         .toObjects(ForumPost::class.java)
                 } else {
@@ -104,8 +107,14 @@ class CelciusSyncJobService : JobService() {
                     polls = polls,
                     posts = posts
                 )
-            } catch (_: Exception) {
-                // Fail silently in background; next periodic cycle will re-sync
+                prefsRepository.recordBackgroundSyncStatus(System.currentTimeMillis(), "Sinkronisasi latar belakang berhasil")
+            } catch (e: Exception) {
+                runCatching {
+                    prefsRepository.recordBackgroundSyncStatus(
+                        System.currentTimeMillis(),
+                        "Gagal sinkronisasi: ${e.localizedMessage ?: "jaringan tidak tersedia"}"
+                    )
+                }
             } finally {
                 jobFinished(params, false)
             }

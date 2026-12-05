@@ -2,7 +2,9 @@ package com.example.ui.screens
 
 import android.Manifest
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,7 +36,9 @@ import androidx.compose.material.icons.outlined.HowToVote
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.NotificationsOff
+import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -64,13 +68,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.domain.DomainRules
 import com.example.notifications.AppNotificationItem
 import com.example.notifications.CelciusNotificationHelper
 import com.example.notifications.NotificationCategory
 import com.example.ui.components.EmptyStateView
 import com.example.ui.theme.CelciusDanger
 import com.example.ui.theme.CelciusSuccess
+import com.example.ui.theme.CelciusWarning
 import com.example.viewmodel.CelciusMainViewModel
+import com.google.firebase.Timestamp
+import java.util.Date
 
 @Composable
 fun NotifikasiScreen(
@@ -82,15 +90,33 @@ fun NotifikasiScreen(
     val settings by viewModel.notificationSettings.collectAsStateWithLifecycle()
     val inbox by viewModel.notificationInbox.collectAsStateWithLifecycle()
     val unreadCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
+    val lastBackgroundSync by viewModel.lastBackgroundSync.collectAsStateWithLifecycle()
 
+    val powerManager = remember(context) { context.getSystemService(PowerManager::class.java) }
     var hasOsPermission by remember {
         mutableStateOf(CelciusNotificationHelper.hasNotificationPermission(context))
+    }
+    var isIgnoringBatteryOpt by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && powerManager != null) {
+                runCatching { powerManager.isIgnoringBatteryOptimizations(context.packageName) }
+                    .getOrDefault(true)
+            } else {
+                true
+            }
+        )
     }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasOsPermission = CelciusNotificationHelper.hasNotificationPermission(context)
+                isIgnoringBatteryOpt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && powerManager != null) {
+                    runCatching { powerManager.isIgnoringBatteryOptimizations(context.packageName) }
+                        .getOrDefault(true)
+                } else {
+                    true
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -184,16 +210,116 @@ fun NotifikasiScreen(
                             }
                         }
                     } else {
-                        OutlinedButton(
-                            onClick = { viewModel.sendTestNotification() },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("test_notification_button")
-                        ) {
-                            Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Kirim Notifikasi Uji Coba")
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = { viewModel.sendTestNotification() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("test_notification_button")
+                            ) {
+                                Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Kirim Notifikasi Uji Coba")
+                            }
+                            OutlinedButton(
+                                onClick = { viewModel.scheduleDelayedTestNotification() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("test_delayed_notification_button")
+                            ) {
+                                Icon(Icons.Outlined.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Uji Saat Keluar (10 detik)")
+                            }
                         }
+                    }
+                }
+            }
+        }
+
+        item {
+            val (lastSyncMillis, lastSyncStatus) = lastBackgroundSync
+            val syncTimeLabel = if (lastSyncMillis > 0L) {
+                DomainRules.formatWibDateTime(Timestamp(Date(lastSyncMillis)))
+            } else {
+                "Menunggu sinkronisasi berkala pertama"
+            }
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Outlined.Sync,
+                                contentDescription = null,
+                                tint = if (isIgnoringBatteryOpt) CelciusSuccess else CelciusWarning
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text("Latar Belakang & Baterai", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = if (isIgnoringBatteryOpt) {
+                                        "Baterai tidak dibatasi"
+                                    } else {
+                                        "Penghemat baterai dapat menunda notif"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Surface(
+                            color = (if (isIgnoringBatteryOpt) CelciusSuccess else CelciusWarning).copy(alpha = 0.14f),
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text(
+                                text = if (isIgnoringBatteryOpt) "Optimal" else "Perlu Diatur",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isIgnoringBatteryOpt) CelciusSuccess else CelciusWarning,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Pengingat deadline & jadwal kelas dijadwalkan oleh Alarm sistem HP. Sementara pengumuman atau tugas baru dari teman dicek berkala setiap ±15 menit saat aplikasi ditutup.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Text(
+                        text = buildString {
+                            append("Sinkronisasi latar belakang terakhir: ")
+                            append(syncTimeLabel)
+                            if (lastSyncStatus.isNotBlank()) {
+                                append(" ($lastSyncStatus)")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    OutlinedButton(
+                        onClick = {
+                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                data = Uri.fromParts("package", context.packageName, null)
+                            }
+                            runCatching { context.startActivity(intent) }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("battery_optimization_settings_button")
+                    ) {
+                        Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Atur Baterai (Pilih Tidak Dibatasi)")
                     }
                 }
             }

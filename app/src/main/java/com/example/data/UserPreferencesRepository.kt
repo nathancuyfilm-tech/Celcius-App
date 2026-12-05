@@ -52,9 +52,22 @@ class UserPreferencesRepository(private val context: Context) {
     private val seenPostsKey = stringSetPreferencesKey("notif_seen_posts")
     private val firedKeysKey = stringSetPreferencesKey("notif_fired_keys")
     private val readAlertsKey = stringSetPreferencesKey("notif_read_alerts")
+    private val lastSyncMillisKey = longPreferencesKey("notif_last_sync_millis")
+    private val lastSyncStatusKey = stringPreferencesKey("notif_last_sync_status")
 
     val defaultIuranAmount: Flow<Long> = context.celciusDataStore.data.map { prefs ->
         prefs[defaultIuranKey] ?: 20000L
+    }
+
+    val lastBackgroundSync: Flow<Pair<Long, String>> = context.celciusDataStore.data.map { prefs ->
+        (prefs[lastSyncMillisKey] ?: 0L) to prefs[lastSyncStatusKey].orEmpty()
+    }
+
+    suspend fun recordBackgroundSyncStatus(timestampMillis: Long, status: String) {
+        context.celciusDataStore.edit { prefs ->
+            prefs[lastSyncMillisKey] = timestampMillis
+            prefs[lastSyncStatusKey] = status
+        }
     }
 
     val notificationSettings: Flow<NotificationSettings> = context.celciusDataStore.data.map { prefs ->

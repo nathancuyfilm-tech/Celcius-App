@@ -85,4 +85,31 @@ object CelciusBackgroundScheduler {
 
         prefs.edit().putStringSet(ALARM_CODES_KEY, newCodes).apply()
     }
+
+    fun scheduleDelayedTestNotification(context: Context, delayMs: Long = 10_000L) {
+        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+        val triggerAt = System.currentTimeMillis() + delayMs
+        val intent = Intent(context, CelciusReminderReceiver::class.java).apply {
+            putExtra(CelciusReminderReceiver.EXTRA_REMINDER_KEY, "")
+            putExtra(CelciusReminderReceiver.EXTRA_NOTIFICATION_ID, 999002)
+            putExtra(CelciusReminderReceiver.EXTRA_CATEGORY_NAME, NotificationCategory.ANNOUNCEMENT.name)
+            putExtra(CelciusReminderReceiver.EXTRA_TITLE, "Uji Notifikasi Latar Belakang")
+            putExtra(
+                CelciusReminderReceiver.EXTRA_BODY,
+                "Notifikasi pengingat lokal tetap masuk walaupun aplikasi ditutup."
+            )
+            putExtra(CelciusReminderReceiver.EXTRA_TARGET_ROUTE, com.example.ui.screens.ROUTE_NOTIFIKASI)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            999002,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+        } else {
+            alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAt, pendingIntent)
+        }
+    }
 }

@@ -143,6 +143,9 @@ class CelciusMainViewModel(
     val notificationPermissionPrompted: StateFlow<Boolean> = prefsRepository.notificationPermissionPrompted
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
 
+    val lastBackgroundSync: StateFlow<Pair<Long, String>> = prefsRepository.lastBackgroundSync
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0L to "")
+
     private data class CoreUiStates(
         val ann: UiState<List<Announcement>>,
         val asg: UiState<List<Assignment>>,
@@ -347,6 +350,15 @@ class CelciusMainViewModel(
         } else {
             _errorMessage.value = "Izin notifikasi belum aktif di perangkat. Aktifkan izin terlebih dahulu."
         }
+    }
+
+    fun scheduleDelayedTestNotification() {
+        if (!CelciusNotificationHelper.hasNotificationPermission(appContext)) {
+            _errorMessage.value = "Izin notifikasi belum aktif di perangkat. Aktifkan izin terlebih dahulu."
+            return
+        }
+        CelciusBackgroundScheduler.scheduleDelayedTestNotification(appContext, 10_000L)
+        _toastMessage.value = "Keluar atau kunci HP sekarang — notifikasi uji akan muncul dalam 10 detik."
     }
 
     private fun runMutation(successMessage: String, block: suspend () -> Result<Unit>) {

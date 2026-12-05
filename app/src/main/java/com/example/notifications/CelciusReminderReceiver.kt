@@ -31,16 +31,18 @@ class CelciusReminderReceiver : BroadcastReceiver() {
         val prefsRepository = UserPreferencesRepository(context.applicationContext)
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val settings = prefsRepository.getNotificationSettings()
-                val allowed = settings.notificationsEnabled && when (category) {
-                    NotificationCategory.DEADLINE -> settings.deadlineRemindersEnabled
-                    NotificationCategory.SCHEDULE -> settings.scheduleRemindersEnabled
-                    NotificationCategory.ANNOUNCEMENT -> settings.announcementsEnabled
-                    NotificationCategory.ASSIGNMENT -> settings.assignmentsEnabled
-                    NotificationCategory.POLL -> settings.pollsEnabled
-                    NotificationCategory.FORUM -> settings.forumEnabled
+                if (key.isNotBlank()) {
+                    val settings = prefsRepository.getNotificationSettings()
+                    val allowed = settings.notificationsEnabled && when (category) {
+                        NotificationCategory.DEADLINE -> settings.deadlineRemindersEnabled
+                        NotificationCategory.SCHEDULE -> settings.scheduleRemindersEnabled
+                        NotificationCategory.ANNOUNCEMENT -> settings.announcementsEnabled
+                        NotificationCategory.ASSIGNMENT -> settings.assignmentsEnabled
+                        NotificationCategory.POLL -> settings.pollsEnabled
+                        NotificationCategory.FORUM -> settings.forumEnabled
+                    }
+                    if (!allowed) return@launch
                 }
-                if (!allowed) return@launch
 
                 val watermark = prefsRepository.getWatermark()
                 if (key.isNotBlank() && key in watermark.firedKeys) return@launch
