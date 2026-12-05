@@ -18,12 +18,6 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Siapkan Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Terima lisensi Android SDK
-        run: yes | sdkmanager --licenses > /dev/null || true
-
       - name: Siapkan Gradle
         uses: gradle/actions/setup-gradle@v4
 
@@ -47,15 +41,14 @@ jobs:
           if [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
             echo "✅ Menggunakan debug.keystore bawaan proyek." >> "$GITHUB_STEP_SUMMARY"
-          elif [ -n "$KEYSTORE_B64_SECRET" ]; then
-            printf '%s' "$KEYSTORE_B64_SECRET" | tr -d '[:space:]' | base64 -d > debug.keystore
+          elif [ -n "$KEYSTORE_B64_SECRET" ] && printf '%s' "$KEYSTORE_B64_SECRET" | tr -d '[:space:]' | base64 -d > debug.keystore 2>/dev/null && [ -s debug.keystore ]; then
             echo "✅ Menggunakan debug.keystore dari GitHub Secret DEBUG_KEYSTORE_BASE64." >> "$GITHUB_STEP_SUMMARY"
           else
             keytool -genkeypair -v -keystore debug.keystore \
               -storepass android -alias androiddebugkey -keypass android \
               -keyalg RSA -keysize 2048 -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
-            echo "⚠️ Keystore baru dibuat karena debug.keystore.base64 tidak ditemukan." >> "$GITHUB_STEP_SUMMARY"
+            echo "⚠️ Keystore baru dibuat karena debug.keystore.base64 belum tersedia." >> "$GITHUB_STEP_SUMMARY"
           fi
           echo '### Fingerprint SHA-1 & SHA-256 APK:' >> "$GITHUB_STEP_SUMMARY"
           echo '```' >> "$GITHUB_STEP_SUMMARY"
