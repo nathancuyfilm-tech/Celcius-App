@@ -1,17 +1,26 @@
 package com.example
 
+import com.example.data.NotificationSettings
+import com.example.data.NotificationWatermark
+import com.example.domain.Announcement
+import com.example.domain.Assignment
 import com.example.domain.ClassRole
 import com.example.domain.DomainRules
 import com.example.domain.LedgerEntry
 import com.example.domain.LedgerType
 import com.example.domain.Permission
 import com.example.domain.ScheduleEntry
+import com.example.domain.TaskProgressStatus
+import com.example.notifications.CelciusNotificationEvaluator
+import com.example.notifications.NotificationCategory
+import com.google.firebase.Timestamp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Date
 
 class CelciusDomainTest {
 
@@ -165,5 +174,71 @@ class CelciusDomainTest {
         Permission.entries.forEach { perm ->
             assertFalse(ClassRole.ANGGOTA.hasPermission(perm))
         }
+    }
+
+    @Test
+    fun `notification evaluator notifies only unseen content from other users`() {
+        val watermark = NotificationWatermark(
+            baselineUid = "uid_me",
+            seenAnnouncementIds = setOf("ann_old")
+        )
+        val announcements = listOf(
+            Announcement(id = "ann_old", title = "Lama", body = "Info lama", createdByUid = "uid_other"),
+            Announcement(id = "ann_mine", title = "Punyamu", body = "Sendiri", createdByUid = "uid_me"),
+            Announcement(id = "ann_new", title = "Jadwal UAS", body = "Cek ruang ujian", category = "penting", pinned = true, createdByUid = "uid_other")
+        )
+        val alerts = CelciusNotificationEvaluator.evaluateNewContentNotifications(
+            currentUid = "uid_me",
+            settings = NotificationSettings(),
+            watermark = watermark,
+            announcements = announcements,
+            assignments = emptyList(),
+            polls = emptyList(),
+            posts = emptyList(),
+            nowMillis = 1_700_000_000_000L
+        )
+        assertEquals(1, alerts.size)
+        assertEquals("ann_ann_new", alerts.first().key)
+        assertEquals(NotificationCategory.ANNOUNCEMENT, alerts.first().category)
+    }
+
+    @Test
+    fun `deadline reminders skip finished tasks and trigger H-3d H-2d H-1d and 3h windows`() {
+        val now = 1_700_000_000_000L
+        val assignments = listOf(
+            Assignment(id = "asg_done", course = "PBO", title = "Selesai", deadline = Timestamp(Date(now + 2 * 3600_000L))),
+            Assignment(id = "asg_urgent", course = "Basdat", title = "ERD", deadline = Timestamp(Date(now + 2 * 3600_000L))),
+            Assignment(id = "asg_h1", course = "Jarkom", title = "Subnetting", deadline = Timestamp(Date(now + 12 * 3600_000L))),
+            Assignment(id = "asg_h2", course = "AI", title = "BFS", deadline = Timestamp(Date(now + 36 * 3600_000L))),
+            Assignment(id = "asg_h3", course = "SO", title = "Scheduling", deadline = Timestamp(Date(now + 60 * 3600_000L)))
+        )
+        val progress = mapOf("asg_done" to TaskProgressStatus.SELESAI)
+
+        val due = CelciusNotificationEvaluator.evaluateDueReminders(
+            settings = NotificationSettings(),
+            firedKeys = emptySet(),
+            assignments = assignments,
+            progressMap = progress,
+            schedules = emptyList(),
+            nowMillis = now
+        )
+        assertEquals(4, due.size)
+        assertTrue(due.any { it.key.startsWith("asg_3h_asg_urgent_") })
+        assertTrue(due.any { it.key.startsWith("asg_24h_asg_h1_") })
+        assertTrue(due.any { it.key.startsWith("asg_2d_asg_h2_") })
+        assertTrue(due.any { it.key.startsWith("asg_3d_asg_h3_") })
+
+        val upcomingAlarms = CelciusNotificationEvaluator.computeUpcomingAlarmSpecs(
+            settings = NotificationSettings(),
+            firedKeys = emptySet(),
+            assignments = listOf(assignments.last()),
+            progressMap = emptyMap(),
+            schedules = emptyList(),
+            nowMillis = now
+        )
+        assertEquals(3, upcomingAlarms.size)
+        assertTrue(upcomingAlarms.any { it.key.startsWith("asg_2d_asg_h3_") })
+        assertTrue(upcomingAlarms.any { it.key.startsWith("asg_24h_asg_h3_") })
+        assertTrue(upcomingAlarms.any { it.key.startsWith("asg_3h_asg_h3_") })
     }
 }

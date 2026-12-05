@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -18,10 +19,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +41,8 @@ import com.example.data.RosterRepository
 import com.example.data.UserPreferencesRepository
 import com.example.data.authStateFlow
 import com.example.data.signOutUser
+import com.example.notifications.CelciusBackgroundScheduler
+import com.example.notifications.CelciusNotificationHelper
 import com.example.ui.components.ErrorStateView
 import com.example.ui.components.LoadingStateView
 import com.example.ui.screens.AuthScreen
@@ -52,21 +58,45 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
+    private var pendingNotificationRoute by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CelciusNotificationHelper.ensureChannels(applicationContext)
+        pendingNotificationRoute = extractRoute(intent)
         enableEdgeToEdge()
         setContent {
             CelciusTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
-                    CelciusAppRoot()
+                    CelciusAppRoot(
+                        pendingNotificationRoute = pendingNotificationRoute,
+                        onConsumePendingRoute = { pendingNotificationRoute = null }
+                    )
                 }
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val route = extractRoute(intent)
+        if (!route.isNullOrBlank()) {
+            pendingNotificationRoute = route
+        }
+    }
+
+    private fun extractRoute(intent: Intent?): String? {
+        return intent?.getStringExtra(CelciusNotificationHelper.EXTRA_TARGET_ROUTE)
+            ?.takeIf { it.isNotBlank() }
+    }
 }
 
 @Composable
-fun CelciusAppRoot() {
+fun CelciusAppRoot(
+    pendingNotificationRoute: String? = null,
+    onConsumePendingRoute: () -> Unit = {}
+) {
     val context = LocalContext.current
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
@@ -94,6 +124,13 @@ fun CelciusAppRoot() {
     }
 
     val user = authUser
+    LaunchedEffect(user == null) {
+        if (user == null) {
+            CelciusBackgroundScheduler.cancelPeriodicSync(appContext)
+            CelciusBackgroundScheduler.scheduleLocalReminders(appContext, emptyList())
+        }
+    }
+
     if (user == null) {
         AuthScreen(onAuthSuccess = { /* AuthStateFlow updates automatically */ })
     } else {
@@ -174,6 +211,7 @@ fun CelciusAppRoot() {
                             factory = viewModelFactory {
                                 initializer {
                                     CelciusMainViewModel(
+                                        appContext = appContext,
                                         identityRepository = identityRepository,
                                         rosterRepository = rosterRepository,
                                         modulesRepository = modulesRepository,
@@ -189,6 +227,8 @@ fun CelciusAppRoot() {
                             viewModel = mainViewModel,
                             className = gate.classConfig?.className ?: "Kelas C",
                             userEmail = user.email,
+                            pendingNotificationRoute = pendingNotificationRoute,
+                            onConsumePendingRoute = onConsumePendingRoute,
                             onSignOut = handleSignOut
                         )
                     }

@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -21,10 +25,14 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -45,6 +53,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +65,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.domain.ClassRole
 import com.example.domain.Permission
+import com.example.notifications.CelciusNotificationHelper
 import com.example.ui.components.CelciusTopBar
 import com.example.ui.components.EmptyStateView
 import com.example.viewmodel.CelciusMainViewModel
@@ -75,6 +85,7 @@ const val ROUTE_KELOLA = "kelola"
 const val ROUTE_DIREKTORI = "direktori"
 const val ROUTE_STRUKTUR_KELAS = "struktur_kelas"
 const val ROUTE_PERAN_AKSES = "peran_akses"
+const val ROUTE_NOTIFIKASI = "notifikasi"
 
 private data class NavTabItem(
     val route: String,
@@ -145,6 +156,7 @@ private fun titleForRoute(route: String?, className: String): Pair<String, Strin
         ROUTE_DIREKTORI -> "Direktori Anggota" to "Daftar resmi kelas"
         ROUTE_STRUKTUR_KELAS -> "Struktur Kelas" to "Daftar kelas & impor CSV"
         ROUTE_PERAN_AKSES -> "Peran & Akses" to "Manajemen peran & blokir akun"
+        ROUTE_NOTIFIKASI -> "Notifikasi" to "Pengingat & aktivitas kelas"
         else -> "CELCIUS" to className
     }
 }
@@ -154,8 +166,11 @@ fun MainShellScreen(
     viewModel: CelciusMainViewModel,
     className: String,
     userEmail: String?,
+    pendingNotificationRoute: String? = null,
+    onConsumePendingRoute: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
+    val context = LocalContext.current
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: ROUTE_BERANDA
@@ -167,8 +182,24 @@ fun MainShellScreen(
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
     val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
+    val unreadNotifCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
+    val permissionPrompted by viewModel.notificationPermissionPrompted.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     var lastSnackbarIsError by remember { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Permission status reflected dynamically when user opens NotifikasiScreen */ }
+
+    LaunchedEffect(permissionPrompted) {
+        if (!permissionPrompted &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !CelciusNotificationHelper.hasNotificationPermission(context)
+        ) {
+            viewModel.markPermissionPrompted()
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     LaunchedEffect(toastMessage) {
         val msg = toastMessage
@@ -204,6 +235,14 @@ fun MainShellScreen(
         }
     }
 
+    LaunchedEffect(pendingNotificationRoute) {
+        val target = pendingNotificationRoute
+        if (!target.isNullOrBlank()) {
+            navigateToTab(target)
+            onConsumePendingRoute()
+        }
+    }
+
     val (barTitle, barSubtitle) = titleForRoute(currentRoute, className)
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -217,7 +256,32 @@ fun MainShellScreen(
                         title = barTitle,
                         subtitle = barSubtitle,
                         canNavigateBack = canNavigateBack,
-                        onNavigateBack = { navController.navigateUp() }
+                        onNavigateBack = { navController.navigateUp() },
+                        actions = {
+                            if (currentRoute != ROUTE_NOTIFIKASI) {
+                                IconButton(
+                                    onClick = { navigateToTab(ROUTE_NOTIFIKASI) },
+                                    modifier = Modifier.testTag("top_notifications_button")
+                                ) {
+                                    BadgedBox(
+                                        badge = {
+                                            if (unreadNotifCount > 0) {
+                                                Badge {
+                                                    Text(
+                                                        text = if (unreadNotifCount > 99) "99+" else unreadNotifCount.toString()
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Notifications,
+                                            contentDescription = "Notifikasi Kelas"
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     )
                     if (isBusy) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -343,7 +407,14 @@ fun MainShellScreen(
                             ProfilScreen(
                                 viewModel = viewModel,
                                 userEmail = userEmail,
+                                onOpenNotifications = { navigateToTab(ROUTE_NOTIFIKASI) },
                                 onSignOut = onSignOut
+                            )
+                        }
+                        composable(ROUTE_NOTIFIKASI) {
+                            NotifikasiScreen(
+                                viewModel = viewModel,
+                                onNavigateToRoute = navigateToTab
                             )
                         }
                         composable(ROUTE_KELOLA) {

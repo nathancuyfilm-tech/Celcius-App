@@ -24,9 +24,18 @@
     <string name="nav_direktori">Direktori</string>
     <string name="nav_struktur_kelas">Struktur kelas</string>
     <string name="nav_peran_akses">Peran &amp; Akses</string>
+    <string name="nav_notifikasi">Notifikasi</string>
     <string name="drive_sharing_hint">Pastikan setelan berbagi folder Google Drive / Google Photos mengizinkan akses anggota kelas.</string>
     <string name="cancel">Batal</string>
     <string name="save">Simpan</string>
     <string name="delete">Hapus</string>
     <string name="retry">Coba Lagi</string>
+    <string name="notif_channel_announcements_name">Pengumuman Kelas</string>
+    <string name="notif_channel_announcements_desc">Pemberitahuan pengumuman baru atau penting dari pengurus kelas.</string>
+    <string name="notif_channel_assignments_name">Tugas &amp; Tenggat</string>
+    <string name="notif_channel_assignments_desc">Informasi tugas baru serta pengingat tenggat H-3, H-2, H-1 hari, dan H-3 jam.</string>
+    <string name="notif_channel_schedule_name">Jadwal Kuliah</string>
+    <string name="notif_channel_schedule_desc">Pengingat 30 menit sebelum mata kuliah dimulai (WIB).</string>
+    <string name="notif_channel_community_name">Komunitas &amp; Polling</string>
+    <string name="notif_channel_community_desc">Polling kelas baru dan diskusi forum kelas.</string>
 </resources>

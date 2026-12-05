@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.DeleteForever
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.HowToVote
 import androidx.compose.material.icons.outlined.Logout
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SwapHoriz
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -751,6 +752,7 @@ fun DirektoriScreen(viewModel: CelciusMainViewModel) {
 fun ProfilScreen(
     viewModel: CelciusMainViewModel,
     userEmail: String?,
+    onOpenNotifications: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val dirState by viewModel.directoryState.collectAsStateWithLifecycle()
@@ -898,6 +900,15 @@ fun ProfilScreen(
 
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(
+                    onClick = onOpenNotifications,
+                    modifier = Modifier.fillMaxWidth().testTag("profile_notifications_button")
+                ) {
+                    Icon(Icons.Outlined.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Pengaturan & Riwayat Notifikasi")
+                }
+
                 OutlinedButton(
                     onClick = { showReleaseDialog = true },
                     modifier = Modifier.fillMaxWidth().testTag("profile_release_claim_button")

@@ -1,10 +1,12 @@
 package com.example.viewmodel
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ClassModulesRepository
 import com.example.data.IdentityRepository
+import com.example.data.NotificationSettings
 import com.example.data.RosterRepository
 import com.example.data.UserPreferencesRepository
 import com.example.data.unwrapFirestoreMessage
@@ -31,24 +33,34 @@ import com.example.domain.RosterEntry
 import com.example.domain.ScheduleEntry
 import com.example.domain.TaskProgressStatus
 import com.example.domain.UiState
+import com.example.notifications.AppNotificationItem
+import com.example.notifications.CelciusBackgroundScheduler
+import com.example.notifications.CelciusNotificationCoordinator
+import com.example.notifications.CelciusNotificationEvaluator
+import com.example.notifications.CelciusNotificationHelper
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class CelciusMainViewModel(
+    private val appContext: Context,
     private val identityRepository: IdentityRepository,
     private val rosterRepository: RosterRepository,
     private val modulesRepository: ClassModulesRepository,
@@ -125,6 +137,116 @@ class CelciusMainViewModel(
     val defaultIuranAmount: StateFlow<Long> = prefsRepository.defaultIuranAmount
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 20000L)
 
+    val notificationSettings: StateFlow<NotificationSettings> = prefsRepository.notificationSettings
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), NotificationSettings())
+
+    val notificationPermissionPrompted: StateFlow<Boolean> = prefsRepository.notificationPermissionPrompted
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), true)
+
+    private data class CoreUiStates(
+        val ann: UiState<List<Announcement>>,
+        val asg: UiState<List<Assignment>>,
+        val prog: UiState<Map<String, TaskProgressStatus>>,
+        val sch: UiState<List<ScheduleEntry>>,
+        val pol: UiState<List<Poll>>
+    )
+
+    private data class SyncSnapshot(
+        val announcements: List<Announcement>,
+        val assignments: List<Assignment>,
+        val progressMap: Map<String, TaskProgressStatus>,
+        val schedules: List<ScheduleEntry>,
+        val polls: List<Poll>,
+        val posts: List<ForumPost>,
+        val settings: NotificationSettings
+    )
+
+    private val combinedModulesFlow = combine(
+        announcementsState,
+        assignmentsState,
+        taskProgressState,
+        schedulesState,
+        pollsState
+    ) { ann, asg, prog, sch, pol ->
+        CoreUiStates(ann, asg, prog, sch, pol)
+    }
+
+    val notificationInbox: StateFlow<List<AppNotificationItem>> = combine(
+        combinedModulesFlow,
+        postsState,
+        prefsRepository.readAlertIds
+    ) { core, pst, readIds ->
+        val ann = (core.ann as? UiState.Success)?.data.orEmpty()
+        val asg = (core.asg as? UiState.Success)?.data.orEmpty()
+        val prog = (core.prog as? UiState.Success)?.data.orEmpty()
+        val sch = (core.sch as? UiState.Success)?.data.orEmpty()
+        val pol = (core.pol as? UiState.Success)?.data.orEmpty()
+        val posts = (pst as? UiState.Success)?.data.orEmpty()
+
+        CelciusNotificationEvaluator.buildInboxItems(
+            announcements = ann,
+            assignments = asg,
+            progressMap = prog,
+            schedules = sch,
+            polls = pol,
+            posts = posts,
+            readAlertIds = readIds
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val unreadNotificationCount: StateFlow<Int> = notificationInbox
+        .map { items -> items.count { it.isUnread } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+
+    init {
+        CelciusNotificationHelper.ensureChannels(appContext)
+        CelciusBackgroundScheduler.ensurePeriodicSyncScheduled(appContext)
+
+        viewModelScope.launch {
+            combine(
+                combinedModulesFlow,
+                postsState,
+                notificationSettings
+            ) { core, pst, settings ->
+                val ann = core.ann as? UiState.Success
+                val asg = core.asg as? UiState.Success
+                val prog = core.prog as? UiState.Success
+                val sch = core.sch as? UiState.Success
+                val pol = core.pol as? UiState.Success
+                val postSuccess = pst as? UiState.Success
+                if (ann != null && asg != null && prog != null && sch != null && pol != null && postSuccess != null) {
+                    SyncSnapshot(
+                        announcements = ann.data,
+                        assignments = asg.data,
+                        progressMap = prog.data,
+                        schedules = sch.data,
+                        polls = pol.data,
+                        posts = postSuccess.data,
+                        settings = settings
+                    )
+                } else {
+                    null
+                }
+            }
+                .debounce(350L)
+                .collectLatest { snap ->
+                    if (snap != null) {
+                        CelciusNotificationCoordinator.processSnapshot(
+                            context = appContext,
+                            prefsRepository = prefsRepository,
+                            currentUid = currentUserId,
+                            announcements = snap.announcements,
+                            assignments = snap.assignments,
+                            progressMap = snap.progressMap,
+                            schedules = snap.schedules,
+                            polls = snap.polls,
+                            posts = snap.posts
+                        )
+                    }
+                }
+        }
+    }
+
     // Officer-only streams (gated by role so non-officers never attach forbidden listeners)
     val rosterState: StateFlow<UiState<List<RosterEntry>>> =
         if (currentRole.hasPermission(Permission.MANAGE_ROSTER_ROLES)) {
@@ -184,6 +306,49 @@ class CelciusMainViewModel(
         _errorMessage.value = null
     }
 
+    // --- Notifications ---
+    fun updateNotificationSettings(transform: (NotificationSettings) -> NotificationSettings) {
+        viewModelScope.launch {
+            prefsRepository.updateNotificationSettings(transform)
+            val updated = prefsRepository.getNotificationSettings()
+            if (updated.notificationsEnabled) {
+                CelciusBackgroundScheduler.ensurePeriodicSyncScheduled(appContext)
+            } else {
+                CelciusBackgroundScheduler.scheduleLocalReminders(appContext, emptyList())
+            }
+        }
+    }
+
+    fun markPermissionPrompted() {
+        viewModelScope.launch {
+            prefsRepository.setNotificationPermissionPrompted(true)
+        }
+    }
+
+    fun markNotificationRead(alertId: String) {
+        viewModelScope.launch {
+            prefsRepository.markAlertsRead(listOf(alertId))
+        }
+    }
+
+    fun markAllNotificationsRead() {
+        val ids = notificationInbox.value.map { it.id }
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            prefsRepository.markAlertsRead(ids)
+            _toastMessage.value = "Semua notifikasi ditandai sudah dibaca."
+        }
+    }
+
+    fun sendTestNotification() {
+        val sent = CelciusNotificationHelper.showTestNotification(appContext)
+        if (sent) {
+            _toastMessage.value = "Notifikasi uji coba dikirim. Cek bilah status HP Anda."
+        } else {
+            _errorMessage.value = "Izin notifikasi belum aktif di perangkat. Aktifkan izin terlebih dahulu."
+        }
+    }
+
     private fun runMutation(successMessage: String, block: suspend () -> Result<Unit>) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -200,12 +365,21 @@ class CelciusMainViewModel(
 
     // --- Identity & Profile ---
     fun releaseClaim() {
+        viewModelScope.launch {
+            prefsRepository.clearNotificationState()
+            CelciusBackgroundScheduler.scheduleLocalReminders(appContext, emptyList())
+        }
         runMutation("Klaim dilepas. Silakan masukkan identitas baru.") {
             identityRepository.releaseClaim(rosterEntry.id)
         }
     }
 
     fun deleteMyAccount() {
+        viewModelScope.launch {
+            prefsRepository.clearNotificationState()
+            CelciusBackgroundScheduler.cancelPeriodicSync(appContext)
+            CelciusBackgroundScheduler.scheduleLocalReminders(appContext, emptyList())
+        }
         runMutation("Akun dihapus. Riwayat kas tetap terjaga.") {
             identityRepository.deleteMyAccount(rosterEntry.id)
         }
