@@ -1,0 +1,452 @@
+{
+  "entities": {
+    "ClassConfig": {
+      "title": "ClassConfig",
+      "description": "Single-class initialization metadata locking bootstrap admin creation.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "className": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "firstAdminRosterId": { "type": "string" },
+        "initialized": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp via FieldValue.serverTimestamp()" }
+      },
+      "required": ["classId", "className", "ownerUid", "firstAdminRosterId", "initialized", "createdAt"]
+    },
+    "ClassMetaOfficers": {
+      "title": "ClassMetaOfficers",
+      "description": "Server-checked active officer count (ketua/admin with NIM suffix >= 1).",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "count": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "count", "updatedAt"]
+    },
+    "RosterEntry": {
+      "title": "RosterEntry",
+      "description": "Authoritative class roster entry holding fullName, normalisedName, nimSuffix, and role.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "normalisedName": { "type": "string" },
+        "nimSuffix": { "type": "string" },
+        "role": { "type": "string", "enum": ["ketua", "wakil", "admin", "sekretaris", "bendahara", "pdd", "anggota"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "fullName", "normalisedName", "nimSuffix", "role", "createdAt", "updatedAt"]
+    },
+    "ClaimIndex": {
+      "title": "ClaimIndex",
+      "description": "Hashed lookup document keyed by sha256(token|nimSuffix) for zero-enumeration claim matching.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "rosterId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "normalisedName": { "type": "string" },
+        "nimSuffix": { "type": "string" },
+        "role": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "rosterId", "fullName", "normalisedName", "nimSuffix", "role", "updatedAt"]
+    },
+    "IdentityClaim": {
+      "title": "IdentityClaim",
+      "description": "Binding from authenticated Firebase UID to a single RosterEntry.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "userId": { "type": "string" },
+        "rosterId": { "type": "string" },
+        "claimedName": { "type": "string" },
+        "claimedNimSuffix": { "type": "string" },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "userId", "rosterId", "claimedName", "claimedNimSuffix", "claimedAt"]
+    },
+    "RosterClaim": {
+      "title": "RosterClaim",
+      "description": "First-claim-wins unique lock per rosterId.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "rosterId": { "type": "string" },
+        "userId": { "type": "string" },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "rosterId", "userId", "claimedAt"]
+    },
+    "BlockedUser": {
+      "title": "BlockedUser",
+      "description": "Revoked account marker managed by ketua/admin.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "userId": { "type": "string" },
+        "rosterId": { "type": "string" },
+        "reason": { "type": "string" },
+        "blockedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "userId", "rosterId", "reason", "blockedByUid", "createdAt"]
+    },
+    "ClaimConflict": {
+      "title": "ClaimConflict",
+      "description": "Nama kembar warning when a second account attempts to claim an occupied roster entry.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "rosterId": { "type": "string" },
+        "rosterName": { "type": "string" },
+        "attemptedByUid": { "type": "string" },
+        "attemptedByEmail": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "rosterId", "rosterName", "attemptedByUid", "attemptedByEmail", "createdAt"]
+    },
+    "ClaimRateLimit": {
+      "title": "ClaimRateLimit",
+      "description": "Per-user failed claim attempt counter.",
+      "type": "object",
+      "properties": {
+        "failedCount": { "type": "integer" },
+        "windowStartMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["failedCount", "windowStartMs", "updatedAt"]
+    },
+    "DirectoryMember": {
+      "title": "DirectoryMember",
+      "description": "Class member directory entry without NIM suffix or non-opted-in PII.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "rosterId": { "type": "string" },
+        "fullName": { "type": "string" },
+        "role": { "type": "string" },
+        "claimedUid": { "type": "string" },
+        "optedIn": { "type": "boolean" },
+        "contactEmail": { "type": "string" },
+        "contactPhone": { "type": "string" },
+        "bio": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "rosterId", "fullName", "role", "optedIn", "updatedAt"]
+    },
+    "ScheduleEntry": {
+      "title": "ScheduleEntry",
+      "description": "Weekly class schedule item.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "courseName": { "type": "string" },
+        "lecturer": { "type": "string" },
+        "room": { "type": "string" },
+        "dayOfWeek": { "type": "integer" },
+        "startMinutes": { "type": "integer" },
+        "endMinutes": { "type": "integer" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "courseName", "lecturer", "room", "dayOfWeek", "startMinutes", "endMinutes", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Assignment": {
+      "title": "Assignment",
+      "description": "Class assignment with UTC deadline.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "course": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "deadline": { "type": "string", "format": "date-time" },
+        "link": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "course", "title", "description", "deadline", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "TaskProgress": {
+      "title": "TaskProgress",
+      "description": "Strictly private per-user task progress.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "assignmentId": { "type": "string" },
+        "status": { "type": "string", "enum": ["BELUM_DIMULAI", "SEDANG_DIKERJAKAN", "SELESAI"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "assignmentId", "status", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Class announcement.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "category": { "type": "string", "enum": ["umum", "akademik", "kegiatan", "keuangan", "penting"] },
+        "pinned": { "type": "boolean" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "title", "body", "category", "pinned", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "LearningMaterial": {
+      "title": "LearningMaterial",
+      "description": "Course-based https learning material link.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "course": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "link": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "course", "title", "description", "link", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "DocumentationItem": {
+      "title": "DocumentationItem",
+      "description": "Google Drive / Google Photos documentation link.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "title": { "type": "string" },
+        "activityName": { "type": "string" },
+        "activityDate": { "type": "string" },
+        "link": { "type": "string" },
+        "note": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "title", "activityName", "activityDate", "link", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "LedgerEntry": {
+      "title": "LedgerEntry",
+      "description": "Immutable cash ledger entry supporting reversal and audited atomic deletion.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "type": { "type": "string", "enum": ["INCOME", "EXPENSE"] },
+        "amount": { "type": "integer" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "entryDate": { "type": "string" },
+        "entryMonth": { "type": "string" },
+        "receiptUrl": { "type": "string" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "reversalOf": { "type": "string" },
+        "reversedBy": { "type": "string" },
+        "reversalReason": { "type": "string" },
+        "iuranRosterId": { "type": "string" },
+        "iuranMonth": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "type", "amount", "category", "description", "entryDate", "entryMonth", "createdByName", "createdAt"]
+    },
+    "LedgerDeletionAudit": {
+      "title": "LedgerDeletionAudit",
+      "description": "Append-only audit record created atomically when a ledger entry is deleted.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "deletedEntryId": { "type": "string" },
+        "entryType": { "type": "string" },
+        "amount": { "type": "integer" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "entryDate": { "type": "string" },
+        "reason": { "type": "string" },
+        "deletedByUid": { "type": "string" },
+        "deletedByName": { "type": "string" },
+        "deletedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "deletedEntryId", "entryType", "amount", "category", "description", "entryDate", "reason", "deletedByUid", "deletedByName", "deletedAt"]
+    },
+    "IuranLock": {
+      "title": "IuranLock",
+      "description": "Deterministic monthly dues lock preventing double payment.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "rosterId": { "type": "string" },
+        "iuranMonth": { "type": "string" },
+        "ledgerEntryId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "rosterId", "iuranMonth", "ledgerEntryId", "createdAt"]
+    },
+    "Poll": {
+      "title": "Poll",
+      "description": "Community poll with 2-10 options and optional expiry.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "question": { "type": "string" },
+        "options": { "type": "array" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdByUid": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "question", "options", "createdByUid", "createdByName", "createdAt"]
+    },
+    "PollVote": {
+      "title": "PollVote",
+      "description": "Single immutable vote per user per poll.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "pollId": { "type": "string" },
+        "optionId": { "type": "string" },
+        "optionIndex": { "type": "integer" },
+        "userId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "pollId", "optionId", "optionIndex", "userId", "createdAt"]
+    },
+    "ForumPost": {
+      "title": "ForumPost",
+      "description": "Community discussion post.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorRole": { "type": "string" },
+        "hidden": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "title", "body", "authorUid", "authorName", "authorRole", "hidden", "createdAt", "updatedAt"]
+    },
+    "ForumComment": {
+      "title": "ForumComment",
+      "description": "Comment on a community post.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "postId": { "type": "string" },
+        "body": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "authorRole": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "postId", "body", "authorUid", "authorName", "authorRole", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/class_config/{configId}": {
+      "schema": { "$ref": "#/entities/ClassConfig" },
+      "description": "Singleton class initialization config."
+    },
+    "/class_meta/{metaId}": {
+      "schema": { "$ref": "#/entities/ClassMetaOfficers" },
+      "description": "Officer count metadata."
+    },
+    "/roster/{rosterId}": {
+      "schema": { "$ref": "#/entities/RosterEntry" },
+      "description": "Authoritative class roster."
+    },
+    "/claim_index/{lookupId}": {
+      "schema": { "$ref": "#/entities/ClaimIndex" },
+      "description": "Hashed claim lookup tokens."
+    },
+    "/identity_claims/{userId}": {
+      "schema": { "$ref": "#/entities/IdentityClaim" },
+      "description": "User-to-roster binding."
+    },
+    "/roster_claims/{rosterId}": {
+      "schema": { "$ref": "#/entities/RosterClaim" },
+      "description": "Unique roster-to-user lock."
+    },
+    "/blocked_users/{userId}": {
+      "schema": { "$ref": "#/entities/BlockedUser" },
+      "description": "Blocked accounts."
+    },
+    "/claim_conflicts/{conflictId}": {
+      "schema": { "$ref": "#/entities/ClaimConflict" },
+      "description": "Duplicate claim nama kembar warnings."
+    },
+    "/users/{userId}/claim_rate_limit/{docId}": {
+      "schema": { "$ref": "#/entities/ClaimRateLimit" },
+      "description": "Rate-limiting state for failed identity claims."
+    },
+    "/directory/{rosterId}": {
+      "schema": { "$ref": "#/entities/DirectoryMember" },
+      "description": "Member directory."
+    },
+    "/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/ScheduleEntry" },
+      "description": "Weekly class schedules."
+    },
+    "/assignments/{assignmentId}": {
+      "schema": { "$ref": "#/entities/Assignment" },
+      "description": "Class assignments."
+    },
+    "/users/{userId}/task_progress/{assignmentId}": {
+      "schema": { "$ref": "#/entities/TaskProgress" },
+      "description": "Private assignment progress per user."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Class announcements."
+    },
+    "/materials/{materialId}": {
+      "schema": { "$ref": "#/entities/LearningMaterial" },
+      "description": "Learning material links."
+    },
+    "/documentation/{docId}": {
+      "schema": { "$ref": "#/entities/DocumentationItem" },
+      "description": "Google Drive/Photos documentation links."
+    },
+    "/ledger/{entryId}": {
+      "schema": { "$ref": "#/entities/LedgerEntry" },
+      "description": "Cash ledger entries."
+    },
+    "/ledger_deletions/{deletionId}": {
+      "schema": { "$ref": "#/entities/LedgerDeletionAudit" },
+      "description": "Append-only ledger deletion audit log."
+    },
+    "/iuran_locks/{lockId}": {
+      "schema": { "$ref": "#/entities/IuranLock" },
+      "description": "Monthly dues payment locks."
+    },
+    "/polls/{pollId}": {
+      "schema": { "$ref": "#/entities/Poll" },
+      "description": "Community polls."
+    },
+    "/polls/{pollId}/votes/{userId}": {
+      "schema": { "$ref": "#/entities/PollVote" },
+      "description": "Single vote per member per poll."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/ForumPost" },
+      "description": "Community forum posts."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/ForumComment" },
+      "description": "Forum post comments."
+    }
+  }
+}

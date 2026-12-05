@@ -1,0 +1,32 @@
+<resources>
+    <string name="app_name">Celcius</string>
+    <string name="brand_subtitle">Platform Manajemen Kelas Digital</string>
+    <string name="sign_in_google">Masuk dengan Google</string>
+    <string name="claim_title">Klaim Identitas Kelas</string>
+    <string name="claim_subtitle">Masukkan nama lengkap dan akhiran NIM Anda sesuai daftar kelas resmi.</string>
+    <string name="full_name_label">Nama Lengkap</string>
+    <string name="nim_suffix_label">Akhiran NIM (2–6 digit terakhir atau NIM penuh)</string>
+    <string name="claim_button">Verifikasi &amp; Masuk</string>
+    <string name="change_identity_logout">Ganti nama / keluar</string>
+    <string name="sign_out">Keluar Akun</string>
+    <string name="delete_account">Hapus Akun</string>
+    <string name="nav_beranda">Beranda</string>
+    <string name="nav_jadwal">Jadwal</string>
+    <string name="nav_tugas">Tugas</string>
+    <string name="nav_komunitas">Komunitas</string>
+    <string name="nav_profil">Profil</string>
+    <string name="nav_kas">Kas</string>
+    <string name="nav_iuran">Iuran</string>
+    <string name="nav_pengumuman">Pengumuman</string>
+    <string name="nav_materi">Materi</string>
+    <string name="nav_dokumentasi">Dokumentasi</string>
+    <string name="nav_kelola">Kelola</string>
+    <string name="nav_direktori">Direktori</string>
+    <string name="nav_struktur_kelas">Struktur kelas</string>
+    <string name="nav_peran_akses">Peran &amp; Akses</string>
+    <string name="drive_sharing_hint">Pastikan setelan berbagi folder Google Drive / Google Photos mengizinkan akses anggota kelas.</string>
+    <string name="cancel">Batal</string>
+    <string name="save">Simpan</string>
+    <string name="delete">Hapus</string>
+    <string name="retry">Coba Lagi</string>
+</resources>

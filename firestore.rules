@@ -1,0 +1,671 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHttpsUrl(url) {
+      return url is string && url.size() >= 10 && url.size() <= 500 && url.matches('^https://.+');
+    }
+
+    function isAllowedGoogleDocUrl(url) {
+      return url is string &&
+             url.size() >= 12 &&
+             url.size() <= 500 &&
+             url.matches('^https://(drive\\.google\\.com|docs\\.google\\.com|photos\\.google\\.com|photos\\.app\\.goo\\.gl|drive\\.app\\.goo\\.gl)(/.*|\\?.*)?$');
+    }
+
+    function isValidRole(role) {
+      return role in ['ketua', 'wakil', 'admin', 'sekretaris', 'bendahara', 'pdd', 'anggota'];
+    }
+
+    function isBlocked(uid) {
+      return exists(/databases/$(database)/documents/blocked_users/$(uid));
+    }
+
+    function hasMatchingRosterBinding(claim) {
+      return isValidId(claim.rosterId) &&
+             exists(/databases/$(database)/documents/roster/$(claim.rosterId)) &&
+             exists(/databases/$(database)/documents/roster_claims/$(claim.rosterId)) &&
+             get(/databases/$(database)/documents/roster_claims/$(claim.rosterId)).data.userId == request.auth.uid &&
+             get(/databases/$(database)/documents/roster/$(claim.rosterId)).data.nimSuffix is string &&
+             get(/databases/$(database)/documents/roster/$(claim.rosterId)).data.nimSuffix.size() >= 2 &&
+             get(/databases/$(database)/documents/roster/$(claim.rosterId)).data.nimSuffix == claim.claimedNimSuffix &&
+             get(/databases/$(database)/documents/roster/$(claim.rosterId)).data.normalisedName == claim.claimedName;
+    }
+
+    function hasValidClaim() {
+      return isSignedIn() &&
+             !isBlocked(request.auth.uid) &&
+             exists(/databases/$(database)/documents/identity_claims/$(request.auth.uid)) &&
+             hasMatchingRosterBinding(get(/databases/$(database)/documents/identity_claims/$(request.auth.uid)).data);
+    }
+
+    function currentRole() {
+      return get(/databases/$(database)/documents/roster/$(
+        get(/databases/$(database)/documents/identity_claims/$(request.auth.uid)).data.rosterId
+      )).data.role;
+    }
+
+    function isOfficer() {
+      return hasValidClaim() && currentRole() in ['ketua', 'admin'];
+    }
+
+    function hasPermission(perm) {
+      return hasValidClaim() && (
+        (perm == 'manage_roster_roles' && currentRole() in ['ketua', 'admin']) ||
+        (perm == 'manage_schedule' && currentRole() in ['ketua', 'admin', 'wakil', 'sekretaris']) ||
+        (perm == 'manage_assignments' && currentRole() in ['ketua', 'admin', 'wakil', 'sekretaris']) ||
+        (perm == 'manage_announcements' && currentRole() in ['ketua', 'admin', 'wakil', 'sekretaris', 'pdd']) ||
+        (perm == 'manage_materials' && currentRole() in ['ketua', 'admin', 'wakil', 'sekretaris', 'pdd']) ||
+        (perm == 'manage_documentation' && currentRole() in ['ketua', 'admin', 'wakil', 'pdd']) ||
+        (perm == 'create_polls' && currentRole() in ['ketua', 'admin', 'wakil']) ||
+        (perm == 'moderate_forum' && currentRole() in ['ketua', 'admin', 'wakil']) ||
+        (perm == 'manage_ledger' && currentRole() in ['ketua', 'admin', 'wakil', 'bendahara']) ||
+        (perm == 'manage_dues' && currentRole() in ['ketua', 'admin', 'wakil', 'bendahara'])
+      );
+    }
+
+    function isBootstrapContext() {
+      return isSignedIn() &&
+             !exists(/databases/$(database)/documents/class_config/main) &&
+             existsAfter(/databases/$(database)/documents/class_config/main) &&
+             getAfter(/databases/$(database)/documents/class_config/main).data.ownerUid == request.auth.uid;
+    }
+
+    // --- Validation Helpers ---
+
+    function isValidClassConfig(data) {
+      return data.keys().hasAll(['classId', 'className', 'ownerUid', 'firstAdminRosterId', 'initialized', 'createdAt']) &&
+             data.keys().hasOnly(['classId', 'className', 'ownerUid', 'firstAdminRosterId', 'initialized', 'createdAt']) &&
+             data.classId == 'kelas_c' &&
+             data.className is string && data.className.size() >= 2 && data.className.size() <= 80 &&
+             data.ownerUid is string && data.ownerUid == request.auth.uid &&
+             isValidId(data.firstAdminRosterId) &&
+             data.initialized == true &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidClassMetaOfficers(data) {
+      return data.keys().hasAll(['classId', 'primaryOfficerId', 'count', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'primaryOfficerId', 'count', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             isValidId(data.primaryOfficerId) &&
+             data.count is int && data.count >= 1 && data.count <= 50 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             existsAfter(/databases/$(database)/documents/roster/$(data.primaryOfficerId)) &&
+             getAfter(/databases/$(database)/documents/roster/$(data.primaryOfficerId)).data.role in ['ketua', 'admin'] &&
+             getAfter(/databases/$(database)/documents/roster/$(data.primaryOfficerId)).data.nimSuffix is string &&
+             getAfter(/databases/$(database)/documents/roster/$(data.primaryOfficerId)).data.nimSuffix.matches('^[0-9]{2,6}$');
+    }
+
+    function isValidRoster(data) {
+      return data.keys().hasAll(['classId', 'fullName', 'normalisedName', 'nimSuffix', 'role', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'fullName', 'normalisedName', 'nimSuffix', 'role', 'createdAt', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+             data.normalisedName is string && data.normalisedName.size() >= 2 && data.normalisedName.size() <= 80 &&
+             data.nimSuffix is string && (data.nimSuffix == '' || data.nimSuffix.matches('^[0-9]{2,6}$')) &&
+             isValidRole(data.role) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidClaimIndex(data) {
+      return data.keys().hasAll(['classId', 'nimSuffix', 'entries', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'nimSuffix', 'entries', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.nimSuffix is string && data.nimSuffix.matches('^[0-9]{2,6}$') &&
+             data.entries is list && data.entries.size() >= 1 && data.entries.size() <= 15 &&
+             data.entries[0] is string &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidIdentityClaim(data, uid) {
+      return data.keys().hasAll(['classId', 'userId', 'rosterId', 'claimedName', 'claimedNimSuffix', 'claimedAt']) &&
+             data.keys().hasOnly(['classId', 'userId', 'rosterId', 'claimedName', 'claimedNimSuffix', 'claimedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.userId == uid &&
+             isValidId(data.rosterId) &&
+             data.claimedName is string && data.claimedName.size() >= 2 && data.claimedName.size() <= 80 &&
+             data.claimedNimSuffix is string && data.claimedNimSuffix.matches('^[0-9]{2,6}$') &&
+             data.claimedAt is timestamp && data.claimedAt <= request.time &&
+             exists(/databases/$(database)/documents/roster/$(data.rosterId)) &&
+             get(/databases/$(database)/documents/roster/$(data.rosterId)).data.nimSuffix == data.claimedNimSuffix &&
+             get(/databases/$(database)/documents/roster/$(data.rosterId)).data.normalisedName == data.claimedName &&
+             existsAfter(/databases/$(database)/documents/roster_claims/$(data.rosterId)) &&
+             getAfter(/databases/$(database)/documents/roster_claims/$(data.rosterId)).data.userId == uid;
+    }
+
+    function isValidRosterClaim(data, rosterId) {
+      return data.keys().hasAll(['classId', 'rosterId', 'userId', 'claimedAt']) &&
+             data.keys().hasOnly(['classId', 'rosterId', 'userId', 'claimedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.rosterId == rosterId &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.claimedAt is timestamp && data.claimedAt <= request.time;
+    }
+
+    function isValidBlockedUser(data, uid) {
+      return data.keys().hasAll(['classId', 'userId', 'rosterId', 'reason', 'blockedByUid', 'createdAt']) &&
+             data.keys().hasOnly(['classId', 'userId', 'rosterId', 'reason', 'blockedByUid', 'createdAt']) &&
+             data.classId == 'kelas_c' &&
+             data.userId == uid &&
+             isValidId(data.rosterId) &&
+             data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 200 &&
+             data.blockedByUid == request.auth.uid &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidClaimConflict(data) {
+      return data.keys().hasAll(['classId', 'rosterId', 'rosterName', 'attemptedByUid', 'attemptedByEmail', 'createdAt']) &&
+             data.keys().hasOnly(['classId', 'rosterId', 'rosterName', 'attemptedByUid', 'attemptedByEmail', 'createdAt']) &&
+             data.classId == 'kelas_c' &&
+             isValidId(data.rosterId) &&
+             data.rosterName is string && data.rosterName.size() >= 2 && data.rosterName.size() <= 80 &&
+             data.attemptedByUid == request.auth.uid &&
+             data.attemptedByEmail is string && data.attemptedByEmail.size() <= 120 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidRateLimit(data) {
+      return data.keys().hasAll(['failedCount', 'windowStartMs', 'updatedAt']) &&
+             data.keys().hasOnly(['failedCount', 'windowStartMs', 'updatedAt']) &&
+             data.failedCount is int && data.failedCount >= 0 && data.failedCount <= 20 &&
+             data.windowStartMs is int && data.windowStartMs >= 0 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDirectory(data, rosterId) {
+      return data.keys().hasAll(['classId', 'rosterId', 'fullName', 'role', 'optedIn', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'rosterId', 'fullName', 'role', 'claimedUid', 'optedIn', 'contactEmail', 'contactPhone', 'bio', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.rosterId == rosterId &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+             isValidRole(data.role) &&
+             (!('claimedUid' in data) || (data.claimedUid is string && data.claimedUid.size() <= 128)) &&
+             data.optedIn is bool &&
+             (!('contactEmail' in data) || (data.contactEmail is string && data.contactEmail.size() <= 120)) &&
+             (!('contactPhone' in data) || (data.contactPhone is string && data.contactPhone.size() <= 30)) &&
+             (!('bio' in data) || (data.bio is string && data.bio.size() <= 200)) &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll(['classId', 'courseName', 'lecturer', 'room', 'dayOfWeek', 'startMinutes', 'endMinutes', 'createdByUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'courseName', 'lecturer', 'room', 'dayOfWeek', 'startMinutes', 'endMinutes', 'createdByUid', 'createdAt', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.courseName is string && data.courseName.size() >= 2 && data.courseName.size() <= 100 &&
+             data.lecturer is string && data.lecturer.size() >= 2 && data.lecturer.size() <= 100 &&
+             data.room is string && data.room.size() >= 1 && data.room.size() <= 50 &&
+             data.dayOfWeek is int && data.dayOfWeek >= 1 && data.dayOfWeek <= 7 &&
+             data.startMinutes is int && data.startMinutes >= 0 && data.startMinutes < 1440 &&
+             data.endMinutes is int && data.endMinutes > data.startMinutes && data.endMinutes <= 1440 &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAssignment(data) {
+      return data.keys().hasAll(['classId', 'course', 'title', 'description', 'deadline', 'createdByUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'course', 'title', 'description', 'deadline', 'link', 'createdByUid', 'createdAt', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.course is string && data.course.size() >= 2 && data.course.size() <= 100 &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+             data.description is string && data.description.size() <= 2000 &&
+             data.deadline is timestamp &&
+             (!('link' in data) || isValidHttpsUrl(data.link)) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTaskProgress(data, userId, assignmentId) {
+      return data.keys().hasAll(['userId', 'assignmentId', 'status', 'updatedAt']) &&
+             data.keys().hasOnly(['userId', 'assignmentId', 'status', 'updatedAt']) &&
+             data.userId == userId &&
+             data.assignmentId == assignmentId &&
+             data.status in ['BELUM_DIMULAI', 'SEDANG_DIKERJAKAN', 'SELESAI'] &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll(['classId', 'title', 'body', 'category', 'pinned', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'title', 'body', 'category', 'pinned', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+             data.body is string && data.body.size() >= 2 && data.body.size() <= 4000 &&
+             data.category in ['umum', 'akademik', 'kegiatan', 'keuangan', 'penting'] &&
+             data.pinned is bool &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 80 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMaterial(data) {
+      return data.keys().hasAll(['classId', 'course', 'title', 'description', 'link', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'course', 'title', 'description', 'link', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.course is string && data.course.size() >= 2 && data.course.size() <= 100 &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+             data.description is string && data.description.size() <= 1000 &&
+             isValidHttpsUrl(data.link) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 80 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidDocumentation(data) {
+      return data.keys().hasAll(['classId', 'title', 'activityName', 'activityDate', 'link', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'title', 'activityName', 'activityDate', 'link', 'note', 'createdByUid', 'createdByName', 'createdAt', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+             data.activityName is string && data.activityName.size() >= 2 && data.activityName.size() <= 120 &&
+             data.activityDate is string && data.activityDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             isAllowedGoogleDocUrl(data.link) &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 80 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidLedgerCreate(data, entryId) {
+      return data.keys().hasAll(['classId', 'type', 'amount', 'category', 'description', 'entryDate', 'entryMonth', 'createdByUid', 'createdByName', 'createdAt']) &&
+             data.keys().hasOnly(['classId', 'type', 'amount', 'category', 'description', 'entryDate', 'entryMonth', 'receiptUrl', 'createdByUid', 'createdByName', 'reversalOf', 'reversedBy', 'reversalReason', 'iuranRosterId', 'iuranMonth', 'createdAt']) &&
+             data.classId == 'kelas_c' &&
+             data.type in ['INCOME', 'EXPENSE'] &&
+             data.amount is int && data.amount > 0 && data.amount <= 1000000000 &&
+             data.category is string && data.category.size() >= 2 && data.category.size() <= 60 &&
+             data.description is string && data.description.size() >= 2 && data.description.size() <= 300 &&
+             data.entryDate is string && data.entryDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.entryMonth is string && data.entryMonth.matches('^[0-9]{4}-[0-9]{2}$') &&
+             (!('receiptUrl' in data) || isValidHttpsUrl(data.receiptUrl)) &&
+             data.createdByUid == request.auth.uid &&
+             data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 80 &&
+             !('reversedBy' in data) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             (
+               !('reversalOf' in data) ||
+               (
+                 isValidId(data.reversalOf) &&
+                 data.reversalOf != entryId &&
+                 data.reversalReason is string && data.reversalReason.size() >= 5 && data.reversalReason.size() <= 300 &&
+                 exists(/databases/$(database)/documents/ledger/$(data.reversalOf)) &&
+                 !('reversalOf' in get(/databases/$(database)/documents/ledger/$(data.reversalOf)).data) &&
+                 !('reversedBy' in get(/databases/$(database)/documents/ledger/$(data.reversalOf)).data) &&
+                 getAfter(/databases/$(database)/documents/ledger/$(data.reversalOf)).data.reversedBy == entryId
+               )
+             ) &&
+             (
+               (!('iuranRosterId' in data) && !('iuranMonth' in data)) ||
+               (
+                 data.type == 'INCOME' &&
+                 isValidId(data.iuranRosterId) &&
+                 data.iuranMonth is string && data.iuranMonth.matches('^[0-9]{4}-[0-9]{2}$') &&
+                 existsAfter(/databases/$(database)/documents/iuran_locks/$(data.iuranRosterId + '_' + data.iuranMonth)) &&
+                 getAfter(/databases/$(database)/documents/iuran_locks/$(data.iuranRosterId + '_' + data.iuranMonth)).data.ledgerEntryId == entryId
+               )
+             );
+    }
+
+    function isValidLedgerDeletion(data) {
+      return data.keys().hasAll(['classId', 'deletedEntryId', 'entryType', 'amount', 'category', 'description', 'entryDate', 'reason', 'deletedByUid', 'deletedByName', 'deletedAt']) &&
+             data.keys().hasOnly(['classId', 'deletedEntryId', 'entryType', 'amount', 'category', 'description', 'entryDate', 'reason', 'deletedByUid', 'deletedByName', 'deletedAt']) &&
+             data.classId == 'kelas_c' &&
+             isValidId(data.deletedEntryId) &&
+             data.entryType in ['INCOME', 'EXPENSE'] &&
+             data.amount is int && data.amount > 0 &&
+             data.category is string && data.category.size() >= 2 && data.category.size() <= 60 &&
+             data.description is string && data.description.size() >= 2 && data.description.size() <= 300 &&
+             data.entryDate is string && data.entryDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+             data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 300 &&
+             data.deletedByUid == request.auth.uid &&
+             data.deletedByName is string && data.deletedByName.size() >= 2 && data.deletedByName.size() <= 80 &&
+             data.deletedAt is timestamp && data.deletedAt <= request.time;
+    }
+
+    function isValidIuranLock(data, lockId) {
+      return data.keys().hasAll(['classId', 'rosterId', 'iuranMonth', 'ledgerEntryId', 'createdAt']) &&
+             data.keys().hasOnly(['classId', 'rosterId', 'iuranMonth', 'ledgerEntryId', 'createdAt']) &&
+             data.classId == 'kelas_c' &&
+             isValidId(data.rosterId) &&
+             data.iuranMonth is string && data.iuranMonth.matches('^[0-9]{4}-[0-9]{2}$') &&
+             lockId == (data.rosterId + '_' + data.iuranMonth) &&
+             isValidId(data.ledgerEntryId) &&
+             existsAfter(/databases/$(database)/documents/ledger/$(data.ledgerEntryId)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidPoll(data) {
+      return data.keys().hasAll(['classId', 'question', 'options', 'createdByUid', 'createdByName', 'createdAt']) &&
+             data.keys().hasOnly(['classId', 'question', 'options', 'expiresAt', 'createdByUid', 'createdByName', 'createdAt']) &&
+             data.classId == 'kelas_c' &&
+             data.question is string && data.question.size() >= 3 && data.question.size() <= 200 &&
+             data.options is list && data.options.size() >= 2 && data.options.size() <= 10 &&
+             data.options[0] is string && data.options[1] is string &&
+             (!('expiresAt' in data) || data.expiresAt is timestamp) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() >= 2 && data.createdByName.size() <= 80 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidPollVote(data, pollId, uid) {
+      return data.keys().hasAll(['classId', 'pollId', 'optionId', 'optionIndex', 'userId', 'createdAt']) &&
+             data.keys().hasOnly(['classId', 'pollId', 'optionId', 'optionIndex', 'userId', 'createdAt']) &&
+             data.classId == 'kelas_c' &&
+             data.pollId == pollId &&
+             data.userId == uid &&
+             data.optionIndex is int &&
+             exists(/databases/$(database)/documents/polls/$(pollId)) &&
+             data.optionIndex >= 0 &&
+             data.optionIndex < get(/databases/$(database)/documents/polls/$(pollId)).data.options.size() &&
+             data.optionId == (pollId + '_' + string(data.optionIndex)) &&
+             (!('expiresAt' in get(/databases/$(database)/documents/polls/$(pollId)).data) ||
+              request.time < get(/databases/$(database)/documents/polls/$(pollId)).data.expiresAt) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidPost(data) {
+      return data.keys().hasAll(['classId', 'title', 'body', 'authorUid', 'authorName', 'authorRole', 'hidden', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'title', 'body', 'authorUid', 'authorName', 'authorRole', 'hidden', 'createdAt', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+             data.body is string && data.body.size() >= 2 && data.body.size() <= 4000 &&
+             data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+             data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+             isValidRole(data.authorRole) &&
+             data.hidden is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidComment(data, postId) {
+      return data.keys().hasAll(['classId', 'postId', 'body', 'authorUid', 'authorName', 'authorRole', 'createdAt']) &&
+             data.keys().hasOnly(['classId', 'postId', 'body', 'authorUid', 'authorName', 'authorRole', 'createdAt']) &&
+             data.classId == 'kelas_c' &&
+             data.postId == postId &&
+             data.body is string && data.body.size() >= 1 && data.body.size() <= 1500 &&
+             data.authorUid == request.auth.uid &&
+             data.authorName is string && data.authorName.size() >= 2 && data.authorName.size() <= 80 &&
+             isValidRole(data.authorRole) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- Collection Match Rules ---
+
+    match /class_config/{configId} {
+      allow get: if isSignedIn() && configId == 'main';
+      allow list: if false;
+      allow create: if isSignedIn() &&
+                       configId == 'main' &&
+                       !exists(/databases/$(database)/documents/class_config/main) &&
+                       isValidClassConfig(incoming()) &&
+                       existsAfter(/databases/$(database)/documents/roster/$(incoming().firstAdminRosterId));
+      allow update, delete: if false;
+    }
+
+    match /class_meta/{metaId} {
+      allow get: if isSignedIn() && metaId == 'officers';
+      allow list: if false;
+      allow create, update: if metaId == 'officers' &&
+                               (isOfficer() || isBootstrapContext()) &&
+                               isValidClassMetaOfficers(incoming());
+      allow delete: if false;
+    }
+
+    match /roster/{rosterId} {
+      allow get: if isSignedIn() && isValidId(rosterId) && (
+        isOfficer() ||
+        (exists(/databases/$(database)/documents/identity_claims/$(request.auth.uid)) &&
+         get(/databases/$(database)/documents/identity_claims/$(request.auth.uid)).data.rosterId == rosterId)
+      );
+      allow list: if isOfficer() && resource.data.classId == 'kelas_c';
+      allow create: if isValidId(rosterId) &&
+                       isValidRoster(incoming()) &&
+                       existsAfter(/databases/$(database)/documents/class_meta/officers) &&
+                       (
+                         isOfficer() ||
+                         (isBootstrapContext() && incoming().role == 'admin' && incoming().nimSuffix.matches('^[0-9]{2,6}$'))
+                       );
+      allow update: if isOfficer() &&
+                       isValidId(rosterId) &&
+                       isValidRoster(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().classId == existing().classId &&
+                       existsAfter(/databases/$(database)/documents/class_meta/officers);
+      allow delete: if isOfficer() &&
+                       isValidId(rosterId) &&
+                       existsAfter(/databases/$(database)/documents/class_meta/officers);
+    }
+
+    match /claim_index/{lookupId} {
+      allow get: if isSignedIn() && !isBlocked(request.auth.uid) && isValidId(lookupId);
+      allow list: if false;
+      allow create, update: if (isOfficer() || isBootstrapContext()) &&
+                               isValidId(lookupId) &&
+                               isValidClaimIndex(incoming());
+      allow delete: if isOfficer() && isValidId(lookupId);
+    }
+
+    match /identity_claims/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isOfficer());
+      allow list: if isOfficer() && resource.data.classId == 'kelas_c';
+      allow create, update: if isSignedIn() &&
+                               request.auth.uid == uid &&
+                               !isBlocked(uid) &&
+                               isValidId(uid) &&
+                               isValidIdentityClaim(incoming(), uid);
+      allow delete: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isOfficer());
+    }
+
+    match /roster_claims/{rosterId} {
+      allow get: if isSignedIn() && isValidId(rosterId) && (isOfficer() || existing().userId == request.auth.uid);
+      allow list: if isOfficer() && resource.data.classId == 'kelas_c';
+      allow create: if isSignedIn() &&
+                       !isBlocked(request.auth.uid) &&
+                       isValidId(rosterId) &&
+                       isValidRosterClaim(incoming(), rosterId) &&
+                       incoming().userId == request.auth.uid;
+      allow update: if isOfficer() &&
+                       isValidId(rosterId) &&
+                       isValidRosterClaim(incoming(), rosterId);
+      allow delete: if isSignedIn() && isValidId(rosterId) && (isOfficer() || existing().userId == request.auth.uid);
+    }
+
+    match /blocked_users/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isOfficer());
+      allow list: if isOfficer() && resource.data.classId == 'kelas_c';
+      allow create, update: if isOfficer() && isValidId(uid) && isValidBlockedUser(incoming(), uid);
+      allow delete: if isOfficer() && isValidId(uid);
+    }
+
+    match /claim_conflicts/{conflictId} {
+      allow get, list: if isOfficer() && resource.data.classId == 'kelas_c';
+      allow create: if isSignedIn() &&
+                       !isBlocked(request.auth.uid) &&
+                       isValidId(conflictId) &&
+                       isValidClaimConflict(incoming());
+      allow update: if false;
+      allow delete: if isOfficer() && isValidId(conflictId);
+    }
+
+    match /users/{uid}/claim_rate_limit/{docId} {
+      allow get, list: if isSignedIn() && request.auth.uid == uid;
+      allow create, update: if isSignedIn() && request.auth.uid == uid && docId == 'state' && isValidRateLimit(incoming());
+      allow delete: if isSignedIn() && request.auth.uid == uid;
+    }
+
+    match /users/{userId}/task_progress/{assignmentId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId && hasValidClaim();
+      allow create, update: if isSignedIn() &&
+                               request.auth.uid == userId &&
+                               hasValidClaim() &&
+                               isValidId(assignmentId) &&
+                               isValidTaskProgress(incoming(), userId, assignmentId);
+      allow delete: if isSignedIn() && request.auth.uid == userId;
+    }
+
+    match /directory/{rosterId} {
+      allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+      allow create: if (isOfficer() || isBootstrapContext()) &&
+                       isValidId(rosterId) &&
+                       isValidDirectory(incoming(), rosterId);
+      allow update: if isValidId(rosterId) &&
+                       isValidDirectory(incoming(), rosterId) && (
+                         isOfficer() ||
+                         (
+                           isSignedIn() &&
+                           !isBlocked(request.auth.uid) &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['claimedUid', 'updatedAt']) &&
+                           incoming().claimedUid == request.auth.uid &&
+                           existsAfter(/databases/$(database)/documents/roster_claims/$(rosterId)) &&
+                           getAfter(/databases/$(database)/documents/roster_claims/$(rosterId)).data.userId == request.auth.uid
+                         ) ||
+                         (
+                           hasValidClaim() &&
+                           existing().claimedUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['optedIn', 'contactEmail', 'contactPhone', 'bio', 'updatedAt'])
+                         )
+                       );
+      allow delete: if isOfficer() && isValidId(rosterId);
+    }
+
+    match /schedules/{scheduleId} {
+      allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+      allow create: if hasPermission('manage_schedule') && isValidId(scheduleId) && isValidSchedule(incoming()) && incoming().createdByUid == request.auth.uid;
+      allow update: if hasPermission('manage_schedule') && isValidId(scheduleId) && isValidSchedule(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdByUid == existing().createdByUid;
+      allow delete: if hasPermission('manage_schedule') && isValidId(scheduleId);
+    }
+
+    match /assignments/{assignmentId} {
+      allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+      allow create: if hasPermission('manage_assignments') && isValidId(assignmentId) && isValidAssignment(incoming()) && incoming().createdByUid == request.auth.uid;
+      allow update: if hasPermission('manage_assignments') && isValidId(assignmentId) && isValidAssignment(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdByUid == existing().createdByUid;
+      allow delete: if hasPermission('manage_assignments') && isValidId(assignmentId);
+    }
+
+    match /announcements/{announcementId} {
+      allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+      allow create: if hasPermission('manage_announcements') && isValidId(announcementId) && isValidAnnouncement(incoming()) && incoming().createdByUid == request.auth.uid;
+      allow update: if hasPermission('manage_announcements') && isValidId(announcementId) && isValidAnnouncement(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdByUid == existing().createdByUid;
+      allow delete: if hasPermission('manage_announcements') && isValidId(announcementId);
+    }
+
+    match /materials/{materialId} {
+      allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+      allow create: if hasPermission('manage_materials') && isValidId(materialId) && isValidMaterial(incoming()) && incoming().createdByUid == request.auth.uid;
+      allow update: if hasPermission('manage_materials') && isValidId(materialId) && isValidMaterial(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdByUid == existing().createdByUid;
+      allow delete: if hasPermission('manage_materials') && isValidId(materialId);
+    }
+
+    match /documentation/{docId} {
+      allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+      allow create: if hasPermission('manage_documentation') && isValidId(docId) && isValidDocumentation(incoming()) && incoming().createdByUid == request.auth.uid;
+      allow update: if hasPermission('manage_documentation') && isValidId(docId) && isValidDocumentation(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdByUid == existing().createdByUid;
+      allow delete: if hasPermission('manage_documentation') && isValidId(docId);
+    }
+
+    match /ledger/{entryId} {
+      allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+      allow create: if hasPermission('manage_ledger') && isValidId(entryId) && isValidLedgerCreate(incoming(), entryId);
+      allow update: if isValidId(entryId) && (
+        (
+          hasPermission('manage_ledger') &&
+          !('reversedBy' in existing()) &&
+          !('reversalOf' in existing()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['reversedBy']) &&
+          isValidId(incoming().reversedBy) &&
+          existsAfter(/databases/$(database)/documents/ledger/$(incoming().reversedBy))
+        ) ||
+        (
+          isSignedIn() &&
+          existing().createdByUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['createdByUid', 'createdByName']) &&
+          incoming().createdByUid == null &&
+          incoming().createdByName == 'Akun Dihapus'
+        )
+      );
+      allow delete: if hasPermission('manage_ledger') &&
+                       isValidId(entryId) &&
+                       existsAfter(/databases/$(database)/documents/ledger_deletions/$(entryId));
+    }
+
+    match /ledger_deletions/{deletionId} {
+      allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+      allow create: if hasPermission('manage_ledger') && isValidId(deletionId) && isValidLedgerDeletion(incoming());
+      allow update, delete: if false;
+    }
+
+    match /iuran_locks/{lockId} {
+      allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+      allow create: if hasPermission('manage_dues') && isValidId(lockId) && isValidIuranLock(incoming(), lockId);
+      allow update: if false;
+      allow delete: if hasPermission('manage_dues') && isValidId(lockId);
+    }
+
+    match /polls/{pollId} {
+      allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+      allow create: if hasPermission('create_polls') && isValidId(pollId) && isValidPoll(incoming()) && incoming().createdByUid == request.auth.uid;
+      allow update: if hasPermission('create_polls') && isValidId(pollId) && isValidPoll(incoming()) && incoming().createdAt == existing().createdAt && incoming().createdByUid == existing().createdByUid;
+      allow delete: if hasPermission('create_polls') && isValidId(pollId);
+
+      match /votes/{uid} {
+        allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+        allow create: if hasValidClaim() &&
+                         request.auth.uid == uid &&
+                         isValidId(pollId) &&
+                         isValidPollVote(incoming(), pollId, uid);
+        allow update, delete: if false;
+      }
+    }
+
+    match /posts/{postId} {
+      allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+      allow create: if hasValidClaim() && isValidId(postId) && isValidPost(incoming()) && incoming().authorUid == request.auth.uid && incoming().hidden == false;
+      allow update: if hasValidClaim() &&
+                       isValidId(postId) &&
+                       isValidPost(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().authorUid == existing().authorUid && (
+                         (existing().authorUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'body', 'updatedAt'])) ||
+                         (hasPermission('moderate_forum') && incoming().diff(existing()).affectedKeys().hasOnly(['hidden', 'updatedAt']))
+                       );
+      allow delete: if hasValidClaim() && isValidId(postId) && (existing().authorUid == request.auth.uid || hasPermission('moderate_forum'));
+
+      match /comments/{commentId} {
+        allow get, list: if hasValidClaim() && resource.data.classId == 'kelas_c';
+        allow create: if hasValidClaim() &&
+                         isValidId(postId) &&
+                         isValidId(commentId) &&
+                         isValidComment(incoming(), postId) &&
+                         exists(/databases/$(database)/documents/posts/$(postId));
+        allow update: if false;
+        allow delete: if hasValidClaim() && isValidId(commentId) && (existing().authorUid == request.auth.uid || hasPermission('moderate_forum'));
+      }
+    }
+  }
+}

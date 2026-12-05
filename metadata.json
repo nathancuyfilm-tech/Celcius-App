@@ -1,0 +1,6 @@
+{
+  "name": "Celcius",
+  "description": "Platform manajemen kelas digital untuk satu kelas universitas dengan akses berbasis daftar kelas, jadwal, tugas, kas, iuran, pengumuman, materi, dokumentasi, dan komunitas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

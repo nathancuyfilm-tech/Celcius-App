@@ -1,0 +1,445 @@
+package com.example.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ClassModulesRepository
+import com.example.data.IdentityRepository
+import com.example.data.RosterRepository
+import com.example.data.UserPreferencesRepository
+import com.example.data.unwrapFirestoreMessage
+import com.example.domain.Announcement
+import com.example.domain.AnnouncementCategory
+import com.example.domain.Assignment
+import com.example.domain.BlockedUser
+import com.example.domain.ClaimConflict
+import com.example.domain.ClassRole
+import com.example.domain.DirectoryMember
+import com.example.domain.DocumentationItem
+import com.example.domain.ForumComment
+import com.example.domain.ForumPost
+import com.example.domain.IuranLock
+import com.example.domain.LearningMaterial
+import com.example.domain.LedgerDeletionAudit
+import com.example.domain.LedgerEntry
+import com.example.domain.LedgerType
+import com.example.domain.Permission
+import com.example.domain.Poll
+import com.example.domain.PollVote
+import com.example.domain.RosterClaim
+import com.example.domain.RosterEntry
+import com.example.domain.ScheduleEntry
+import com.example.domain.TaskProgressStatus
+import com.example.domain.UiState
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CelciusMainViewModel(
+    private val identityRepository: IdentityRepository,
+    private val rosterRepository: RosterRepository,
+    private val modulesRepository: ClassModulesRepository,
+    private val prefsRepository: UserPreferencesRepository,
+    val currentUserId: String,
+    val rosterEntry: RosterEntry
+) : ViewModel() {
+
+    val currentRole: ClassRole get() = rosterEntry.roleEnum()
+    val currentName: String get() = rosterEntry.fullName
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _errorMessage = MutableStateFlow<String?>(null)
+    val errorMessage: StateFlow<String?> = _errorMessage.asStateFlow()
+
+    private val _isBusy = MutableStateFlow(false)
+    val isBusy: StateFlow<Boolean> = _isBusy.asStateFlow()
+
+    private fun <T> Flow<T>.toUiStateFlow(tag: String, fallbackError: String): StateFlow<UiState<T>> {
+        return map<T, UiState<T>> { UiState.Success(it) }
+            .catch { error ->
+                val fe = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fe == null && error is CancellationException) throw error
+                Log.w("CelciusVM:$tag", "Stream error", fe ?: error)
+                emit(UiState.Error(unwrapFirestoreMessage(error, fallbackError)))
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = UiState.Loading
+            )
+    }
+
+    val directoryState: StateFlow<UiState<List<DirectoryMember>>> =
+        modulesRepository.observeDirectory().toUiStateFlow("dir", "Gagal memuat direktori.")
+
+    val schedulesState: StateFlow<UiState<List<ScheduleEntry>>> =
+        modulesRepository.observeSchedules().toUiStateFlow("sch", "Gagal memuat jadwal.")
+
+    val assignmentsState: StateFlow<UiState<List<Assignment>>> =
+        modulesRepository.observeAssignments().toUiStateFlow("asg", "Gagal memuat tugas.")
+
+    val taskProgressState: StateFlow<UiState<Map<String, TaskProgressStatus>>> =
+        modulesRepository.observeMyTaskProgress(currentUserId).toUiStateFlow("prog", "Gagal memuat progres tugas.")
+
+    val announcementsState: StateFlow<UiState<List<Announcement>>> =
+        modulesRepository.observeAnnouncements().toUiStateFlow("ann", "Gagal memuat pengumuman.")
+
+    val materialsState: StateFlow<UiState<List<LearningMaterial>>> =
+        modulesRepository.observeMaterials().toUiStateFlow("mat", "Gagal memuat materi.")
+
+    val documentationState: StateFlow<UiState<List<DocumentationItem>>> =
+        modulesRepository.observeDocumentation().toUiStateFlow("doc", "Gagal memuat dokumentasi.")
+
+    val ledgerState: StateFlow<UiState<List<LedgerEntry>>> =
+        modulesRepository.observeLedger().toUiStateFlow("led", "Gagal memuat kas kelas.")
+
+    val ledgerDeletionsState: StateFlow<UiState<List<LedgerDeletionAudit>>> =
+        modulesRepository.observeLedgerDeletions().toUiStateFlow("del", "Gagal memuat riwayat penghapusan.")
+
+    val iuranLocksState: StateFlow<UiState<List<IuranLock>>> =
+        modulesRepository.observeIuranLocks().toUiStateFlow("iur", "Gagal memuat status iuran.")
+
+    val pollsState: StateFlow<UiState<List<Poll>>> =
+        modulesRepository.observePolls().toUiStateFlow("pol", "Gagal memuat polling.")
+
+    val postsState: StateFlow<UiState<List<ForumPost>>> =
+        modulesRepository.observePosts().toUiStateFlow("pst", "Gagal memuat forum.")
+
+    val defaultIuranAmount: StateFlow<Long> = prefsRepository.defaultIuranAmount
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 20000L)
+
+    // Officer-only streams (gated by role so non-officers never attach forbidden listeners)
+    val rosterState: StateFlow<UiState<List<RosterEntry>>> =
+        if (currentRole.hasPermission(Permission.MANAGE_ROSTER_ROLES)) {
+            rosterRepository.observeRoster().toUiStateFlow("ros", "Gagal memuat daftar kelas.")
+        } else {
+            MutableStateFlow(UiState.Success(emptyList()))
+        }
+
+    val rosterClaimsState: StateFlow<UiState<List<RosterClaim>>> =
+        if (currentRole.hasPermission(Permission.MANAGE_ROSTER_ROLES)) {
+            rosterRepository.observeRosterClaims().toUiStateFlow("rcl", "Gagal memuat status klaim.")
+        } else {
+            MutableStateFlow(UiState.Success(emptyList()))
+        }
+
+    val blockedUsersState: StateFlow<UiState<List<BlockedUser>>> =
+        if (currentRole.hasPermission(Permission.MANAGE_ROSTER_ROLES)) {
+            rosterRepository.observeBlockedUsers().toUiStateFlow("blk", "Gagal memuat daftar blokir.")
+        } else {
+            MutableStateFlow(UiState.Success(emptyList()))
+        }
+
+    val claimConflictsState: StateFlow<UiState<List<ClaimConflict>>> =
+        if (currentRole.hasPermission(Permission.MANAGE_ROSTER_ROLES)) {
+            rosterRepository.observeClaimConflicts().toUiStateFlow("cnf", "Gagal memuat peringatan nama kembar.")
+        } else {
+            MutableStateFlow(UiState.Success(emptyList()))
+        }
+
+    // Selected poll/post detail observation
+    private val _selectedPollId = MutableStateFlow<String?>(null)
+    val selectedPollVotes: StateFlow<List<PollVote>> = _selectedPollId
+        .flatMapLatest { id ->
+            if (id.isNullOrBlank()) flowOf(emptyList())
+            else modulesRepository.observePollVotes(id).catch { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _selectedPostId = MutableStateFlow<String?>(null)
+    val selectedPostComments: StateFlow<List<ForumComment>> = _selectedPostId
+        .flatMapLatest { id ->
+            if (id.isNullOrBlank()) flowOf(emptyList())
+            else modulesRepository.observeComments(id).catch { emit(emptyList()) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    fun selectPoll(pollId: String?) {
+        _selectedPollId.value = pollId
+    }
+
+    fun selectPost(postId: String?) {
+        _selectedPostId.value = postId
+    }
+
+    fun clearFeedback() {
+        _toastMessage.value = null
+        _errorMessage.value = null
+    }
+
+    private fun runMutation(successMessage: String, block: suspend () -> Result<Unit>) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            val res = block()
+            _isBusy.value = false
+            res.onSuccess {
+                _toastMessage.value = successMessage
+            }.onFailure { e ->
+                _errorMessage.value = e.message ?: "Terjadi kesalahan."
+            }
+        }
+    }
+
+    // --- Identity & Profile ---
+    fun releaseClaim() {
+        runMutation("Klaim dilepas. Silakan masukkan identitas baru.") {
+            identityRepository.releaseClaim(rosterEntry.id)
+        }
+    }
+
+    fun deleteMyAccount() {
+        runMutation("Akun dihapus. Riwayat kas tetap terjaga.") {
+            identityRepository.deleteMyAccount(rosterEntry.id)
+        }
+    }
+
+    fun updateMyDirectoryProfile(optedIn: Boolean, email: String?, phone: String?, bio: String?) {
+        runMutation("Profil direktori diperbarui.") {
+            rosterRepository.updateMyDirectoryProfile(rosterEntry.id, optedIn, email, phone, bio)
+        }
+    }
+
+    // --- Schedules ---
+    fun saveSchedule(
+        existingId: String?,
+        courseName: String,
+        lecturer: String,
+        room: String,
+        dayOfWeek: Int,
+        startMinutes: Int,
+        endMinutes: Int
+    ) {
+        val current = (schedulesState.value as? UiState.Success)?.data.orEmpty()
+        runMutation(if (existingId == null) "Jadwal ditambahkan." else "Jadwal diperbarui.") {
+            modulesRepository.saveSchedule(existingId, courseName, lecturer, room, dayOfWeek, startMinutes, endMinutes, current)
+        }
+    }
+
+    fun deleteSchedule(id: String) {
+        runMutation("Jadwal dihapus.") { modulesRepository.deleteSchedule(id) }
+    }
+
+    // --- Assignments & Private Task Progress ---
+    fun saveAssignment(
+        existingId: String?,
+        course: String,
+        title: String,
+        description: String,
+        deadline: Timestamp,
+        link: String?
+    ) {
+        runMutation(if (existingId == null) "Tugas ditambahkan." else "Tugas diperbarui.") {
+            modulesRepository.saveAssignment(existingId, course, title, description, deadline, link)
+        }
+    }
+
+    fun deleteAssignment(id: String) {
+        runMutation("Tugas dihapus.") { modulesRepository.deleteAssignment(id) }
+    }
+
+    fun setTaskStatus(assignmentId: String, status: TaskProgressStatus) {
+        runMutation("Status tugas: ${status.label}") {
+            modulesRepository.setTaskStatus(assignmentId, status)
+        }
+    }
+
+    // --- Announcements ---
+    fun saveAnnouncement(
+        existingId: String?,
+        title: String,
+        body: String,
+        category: AnnouncementCategory,
+        pinned: Boolean
+    ) {
+        runMutation(if (existingId == null) "Pengumuman dipublikasikan." else "Pengumuman diperbarui.") {
+            modulesRepository.saveAnnouncement(existingId, title, body, category, pinned, currentName)
+        }
+    }
+
+    fun deleteAnnouncement(id: String) {
+        runMutation("Pengumuman dihapus.") { modulesRepository.deleteAnnouncement(id) }
+    }
+
+    // --- Materials ---
+    fun saveMaterial(existingId: String?, course: String, title: String, description: String, link: String) {
+        runMutation(if (existingId == null) "Materi ditambahkan." else "Materi diperbarui.") {
+            modulesRepository.saveMaterial(existingId, course, title, description, link, currentName)
+        }
+    }
+
+    fun deleteMaterial(id: String) {
+        runMutation("Materi dihapus.") { modulesRepository.deleteMaterial(id) }
+    }
+
+    // --- Documentation ---
+    fun saveDocumentation(
+        existingId: String?,
+        title: String,
+        activityName: String,
+        activityDate: String,
+        link: String,
+        note: String?
+    ) {
+        runMutation(if (existingId == null) "Dokumentasi ditambahkan." else "Dokumentasi diperbarui.") {
+            modulesRepository.saveDocumentation(existingId, title, activityName, activityDate, link, note, currentName)
+        }
+    }
+
+    fun deleteDocumentation(id: String) {
+        runMutation("Dokumentasi dihapus.") { modulesRepository.deleteDocumentation(id) }
+    }
+
+    // --- Ledger & Iuran ---
+    fun addLedgerEntry(
+        type: LedgerType,
+        amount: Long,
+        category: String,
+        description: String,
+        entryDate: String,
+        receiptUrl: String?
+    ) {
+        val current = (ledgerState.value as? UiState.Success)?.data.orEmpty()
+        runMutation("Transaksi kas dicatat.") {
+            modulesRepository.addLedgerEntry(type, amount, category, description, entryDate, receiptUrl, currentName, current)
+        }
+    }
+
+    fun reverseLedgerEntry(target: LedgerEntry, reason: String) {
+        val current = (ledgerState.value as? UiState.Success)?.data.orEmpty()
+        runMutation("Transaksi kas berhasil dibalik.") {
+            modulesRepository.reverseLedgerEntry(target, reason, currentName, current)
+        }
+    }
+
+    fun deleteLedgerEntry(target: LedgerEntry, reason: String) {
+        val current = (ledgerState.value as? UiState.Success)?.data.orEmpty()
+        runMutation("Transaksi dihapus & dicatat di Riwayat Penghapusan.") {
+            modulesRepository.deleteLedgerEntry(target, reason, currentName, current)
+        }
+    }
+
+    fun markIuranPaid(member: DirectoryMember, iuranMonth: String, amount: Long) {
+        viewModelScope.launch {
+            prefsRepository.setDefaultIuranAmount(amount)
+        }
+        runMutation("Iuran ${member.fullName} ditandai Lunas.") {
+            modulesRepository.markIuranPaid(member, iuranMonth, amount, currentName)
+        }
+    }
+
+    // --- Community: Polls & Forum ---
+    fun createPoll(question: String, options: List<String>, expiresAt: Timestamp?) {
+        runMutation("Polling dibuat.") {
+            modulesRepository.createPoll(question, options, expiresAt, currentName)
+        }
+    }
+
+    fun castVote(pollId: String, optionIndex: Int) {
+        runMutation("Suara Anda berhasil dikirim.") {
+            modulesRepository.castVote(pollId, optionIndex)
+        }
+    }
+
+    fun deletePoll(pollId: String) {
+        runMutation("Polling dihapus.") { modulesRepository.deletePoll(pollId) }
+    }
+
+    fun savePost(existingId: String?, title: String, body: String) {
+        runMutation(if (existingId == null) "Postingan dikirim." else "Postingan diperbarui.") {
+            modulesRepository.savePost(existingId, title, body, currentName, currentRole)
+        }
+    }
+
+    fun togglePostHidden(postId: String, hidden: Boolean) {
+        runMutation(if (hidden) "Postingan disembunyikan." else "Postingan ditampilkan kembali.") {
+            modulesRepository.togglePostHidden(postId, hidden)
+        }
+    }
+
+    fun deletePost(postId: String) {
+        runMutation("Postingan dihapus.") { modulesRepository.deletePost(postId) }
+    }
+
+    fun addComment(postId: String, body: String) {
+        runMutation("Komentar ditambahkan.") {
+            modulesRepository.addComment(postId, body, currentName, currentRole)
+        }
+    }
+
+    fun deleteComment(postId: String, commentId: String) {
+        runMutation("Komentar dihapus.") { modulesRepository.deleteComment(postId, commentId) }
+    }
+
+    // --- Officer Roster & Role Management ---
+    fun upsertRosterEntry(existing: RosterEntry?, fullName: String, nimSuffix: String, role: ClassRole) {
+        val current = (rosterState.value as? UiState.Success)?.data.orEmpty()
+        runMutation(if (existing == null) "Anggota ditambahkan ke daftar kelas." else "Data anggota diperbarui.") {
+            rosterRepository.upsertRosterEntry(existing, fullName, nimSuffix, role, current)
+        }
+    }
+
+    fun deleteRosterEntry(entry: RosterEntry) {
+        val current = (rosterState.value as? UiState.Success)?.data.orEmpty()
+        runMutation("Anggota dihapus dari daftar kelas.") {
+            rosterRepository.deleteRosterEntry(entry, current)
+        }
+    }
+
+    fun setRosterRole(entry: RosterEntry, newRole: ClassRole) {
+        val current = (rosterState.value as? UiState.Success)?.data.orEmpty()
+        runMutation("Peran ${entry.fullName} diubah menjadi ${newRole.label}.") {
+            rosterRepository.setRosterRole(entry, newRole, current)
+        }
+    }
+
+    fun bulkImportRoster(rawText: String) {
+        val current = (rosterState.value as? UiState.Success)?.data.orEmpty()
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            val res = rosterRepository.bulkImportRoster(rawText, current)
+            _isBusy.value = false
+            res.onSuccess { count ->
+                _toastMessage.value = "$count anggota berhasil diimpor."
+            }.onFailure { e ->
+                _errorMessage.value = e.message ?: "Gagal mengimpor CSV."
+            }
+        }
+    }
+
+    fun blockAccount(targetUid: String, rosterId: String, reason: String) {
+        runMutation("Akun diblokir dan slot nama dibuka kembali.") {
+            rosterRepository.blockAccount(targetUid, rosterId, reason)
+        }
+    }
+
+    fun unblockAccount(targetUid: String) {
+        runMutation("Blokir akun dibuka.") {
+            rosterRepository.unblockAccount(targetUid)
+        }
+    }
+
+    fun dismissConflict(conflictId: String) {
+        runMutation("Peringatan ditutup.") {
+            rosterRepository.dismissConflict(conflictId)
+        }
+    }
+}
