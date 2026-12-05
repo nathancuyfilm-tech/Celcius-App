@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -70,6 +72,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.DomainRules
 import com.example.notifications.AppNotificationItem
+import com.example.notifications.CelciusBackgroundScheduler
 import com.example.notifications.CelciusNotificationHelper
 import com.example.notifications.NotificationCategory
 import com.example.ui.components.EmptyStateView
@@ -106,6 +109,9 @@ fun NotifikasiScreen(
             }
         )
     }
+    var canExactAlarms by remember {
+        mutableStateOf(CelciusBackgroundScheduler.canScheduleExactReminders(context))
+    }
 
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
@@ -117,6 +123,7 @@ fun NotifikasiScreen(
                 } else {
                     true
                 }
+                canExactAlarms = CelciusBackgroundScheduler.canScheduleExactReminders(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -249,6 +256,7 @@ fun NotifikasiScreen(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val isReady = isIgnoringBatteryOpt && canExactAlarms
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -258,16 +266,16 @@ fun NotifikasiScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Sync,
                                 contentDescription = null,
-                                tint = if (isIgnoringBatteryOpt) CelciusSuccess else CelciusWarning
+                                tint = if (isReady) CelciusSuccess else CelciusWarning
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
                                 Text("Latar Belakang & Baterai", style = MaterialTheme.typography.titleMedium)
                                 Text(
-                                    text = if (isIgnoringBatteryOpt) {
-                                        "Baterai tidak dibatasi"
-                                    } else {
-                                        "Penghemat baterai dapat menunda notif"
+                                    text = when {
+                                        !canExactAlarms -> "Izin Alarm & Pengingat belum aktif"
+                                        !isIgnoringBatteryOpt -> "Penghemat baterai dapat menunda notif"
+                                        else -> "Baterai & alarm tepat waktu aktif"
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -275,24 +283,40 @@ fun NotifikasiScreen(
                             }
                         }
                         Surface(
-                            color = (if (isIgnoringBatteryOpt) CelciusSuccess else CelciusWarning).copy(alpha = 0.14f),
+                            color = (if (isReady) CelciusSuccess else CelciusWarning).copy(alpha = 0.14f),
                             shape = MaterialTheme.shapes.small
                         ) {
                             Text(
-                                text = if (isIgnoringBatteryOpt) "Optimal" else "Perlu Diatur",
+                                text = if (isReady) "Optimal" else "Perlu Diatur",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (isIgnoringBatteryOpt) CelciusSuccess else CelciusWarning,
+                                color = if (isReady) CelciusSuccess else CelciusWarning,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
                     }
 
+                    val manufacturer = remember { Build.MANUFACTURER.orEmpty().lowercase() }
+                    val isOemStrict = remember(manufacturer) {
+                        manufacturer in setOf("xiaomi", "redmi", "poco", "oppo", "realme", "vivo", "oneplus", "infinix", "tecno")
+                    }
                     Text(
-                        text = "Pengingat deadline & jadwal kelas dijadwalkan oleh Alarm sistem HP. Sementara pengumuman atau tugas baru dari teman dicek berkala setiap ±15 menit saat aplikasi ditutup.",
+                        text = buildString {
+                            append("Pengingat deadline & jadwal kelas memakai Alarm HP ")
+                            append(if (canExactAlarms) "(tepat waktu aktif). " else "(waktu perkiraan sistem). ")
+                            append("Pengumuman atau tugas baru dari teman dicek berkala ±15 menit saat aplikasi ditutup.")
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    if (isOemStrict) {
+                        Text(
+                            text = "Tips HP ${Build.MANUFACTURER}: aktifkan Mulai Otomatis (Autostart) & Penghemat baterai: Tidak dibatasi. Jika ingin menggeser buang dari Recent Apps tapi tetap menerima alarm lokal, kunci kartu aplikasi Celcius di Recent Apps (ikon gembok).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
 
                     Text(
                         text = buildString {
@@ -306,20 +330,57 @@ fun NotifikasiScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    OutlinedButton(
-                        onClick = {
-                            val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                data = Uri.fromParts("package", context.packageName, null)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !canExactAlarms) {
+                            Button(
+                                onClick = {
+                                    val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                                        data = Uri.fromParts("package", context.packageName, null)
+                                    }
+                                    val launched = runCatching { context.startActivity(intent) }.isSuccess
+                                    if (!launched) {
+                                        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = Uri.fromParts("package", context.packageName, null)
+                                        }
+                                        runCatching { context.startActivity(fallback) }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("exact_alarm_settings_button")
+                            ) {
+                                Icon(Icons.Outlined.Alarm, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Izinkan Alarm & Pengingat")
                             }
-                            runCatching { context.startActivity(intent) }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("battery_optimization_settings_button")
-                    ) {
-                        Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Atur Baterai (Pilih Tidak Dibatasi)")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                    data = Uri.fromParts("package", context.packageName, null)
+                                }
+                                runCatching { context.startActivity(intent) }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("battery_optimization_settings_button")
+                        ) {
+                            Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Atur Baterai (Pilih Tidak Dibatasi)")
+                        }
+                        if (isOemStrict) {
+                            OutlinedButton(
+                                onClick = { openOemAutostartOrAppDetails(context) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("autostart_settings_button")
+                            ) {
+                                Icon(Icons.Outlined.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Aktifkan Mulai Otomatis (Autostart)")
+                            }
+                        }
                     }
                 }
             }
@@ -582,3 +643,53 @@ private fun NotificationInboxCard(
         }
     }
 }
+
+private fun openOemAutostartOrAppDetails(context: Context) {
+    val candidates = listOf(
+        Intent("miui.intent.action.OP_AUTO_START").addCategory(Intent.CATEGORY_DEFAULT),
+        Intent().setComponent(
+            ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity"
+            )
+        ),
+        Intent().setComponent(
+            ComponentName(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.permission.startup.StartupAppListActivity"
+            )
+        ),
+        Intent().setComponent(
+            ComponentName(
+                "com.oplus.safecenter",
+                "com.oplus.safecenter.permission.startup.StartupAppListActivity"
+            )
+        ),
+        Intent().setComponent(
+            ComponentName(
+                "com.iqoo.secure",
+                "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"
+            )
+        ),
+        Intent().setComponent(
+            ComponentName(
+                "com.vivo.permissionmanager",
+                "com.vivo.permissionmanager.activity.BgStartUpManagerActivity"
+            )
+        )
+    )
+
+    for (candidate in candidates) {
+        val launched = runCatching {
+            candidate.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(candidate)
+        }.isSuccess
+        if (launched) return
+    }
+
+    val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.fromParts("package", context.packageName, null)
+    }
+    runCatching { context.startActivity(fallback) }
+}
+

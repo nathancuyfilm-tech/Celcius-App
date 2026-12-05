@@ -14,7 +14,6 @@ import kotlinx.coroutines.launch
 class CelciusReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent == null) return
-        if (Firebase.auth.currentUser == null) return
 
         val key = intent.getStringExtra(EXTRA_REMINDER_KEY).orEmpty()
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 5001)
@@ -27,35 +26,50 @@ class CelciusReminderReceiver : BroadcastReceiver() {
         val category = runCatching { NotificationCategory.valueOf(categoryName) }
             .getOrDefault(NotificationCategory.DEADLINE)
 
+        // Explicit delayed test notification runs synchronously so cold wake-ups never race async I/O
+        if (key.isBlank()) {
+            CelciusNotificationHelper.showNotification(
+                context = context.applicationContext,
+                notificationId = notificationId,
+                category = category,
+                title = title,
+                body = body,
+                targetRoute = targetRoute
+            )
+            return
+        }
+
         val pendingResult = goAsync()
-        val prefsRepository = UserPreferencesRepository(context.applicationContext)
+        val appContext = context.applicationContext
+        val prefsRepository = UserPreferencesRepository(appContext)
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                if (key.isNotBlank()) {
-                    val settings = prefsRepository.getNotificationSettings()
-                    val allowed = settings.notificationsEnabled && when (category) {
-                        NotificationCategory.DEADLINE -> settings.deadlineRemindersEnabled
-                        NotificationCategory.SCHEDULE -> settings.scheduleRemindersEnabled
-                        NotificationCategory.ANNOUNCEMENT -> settings.announcementsEnabled
-                        NotificationCategory.ASSIGNMENT -> settings.assignmentsEnabled
-                        NotificationCategory.POLL -> settings.pollsEnabled
-                        NotificationCategory.FORUM -> settings.forumEnabled
-                    }
-                    if (!allowed) return@launch
-                }
-
                 val watermark = prefsRepository.getWatermark()
-                if (key.isNotBlank() && key in watermark.firedKeys) return@launch
+                val hasActiveSession = runCatching { Firebase.auth.currentUser != null }.getOrDefault(false) ||
+                    watermark.baselineUid.isNotBlank()
+                if (!hasActiveSession) return@launch
+
+                val settings = prefsRepository.getNotificationSettings()
+                val allowed = settings.notificationsEnabled && when (category) {
+                    NotificationCategory.DEADLINE -> settings.deadlineRemindersEnabled
+                    NotificationCategory.SCHEDULE -> settings.scheduleRemindersEnabled
+                    NotificationCategory.ANNOUNCEMENT -> settings.announcementsEnabled
+                    NotificationCategory.ASSIGNMENT -> settings.assignmentsEnabled
+                    NotificationCategory.POLL -> settings.pollsEnabled
+                    NotificationCategory.FORUM -> settings.forumEnabled
+                }
+                if (!allowed) return@launch
+                if (key in watermark.firedKeys) return@launch
 
                 val shown = CelciusNotificationHelper.showNotification(
-                    context = context.applicationContext,
+                    context = appContext,
                     notificationId = notificationId,
                     category = category,
                     title = title,
                     body = body,
                     targetRoute = targetRoute
                 )
-                if (shown && key.isNotBlank()) {
+                if (shown) {
                     prefsRepository.recordFiredKeys(setOf(key))
                 }
             } finally {

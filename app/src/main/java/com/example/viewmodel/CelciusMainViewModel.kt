@@ -358,7 +358,11 @@ class CelciusMainViewModel(
             return
         }
         CelciusBackgroundScheduler.scheduleDelayedTestNotification(appContext, 10_000L)
-        _toastMessage.value = "Keluar atau kunci HP sekarang — notifikasi uji akan muncul dalam 10 detik."
+        _toastMessage.value = if (CelciusBackgroundScheduler.canScheduleExactReminders(appContext)) {
+            "Keluar atau kunci HP sekarang — notifikasi uji akan muncul dalam 10 detik."
+        } else {
+            "Uji dijadwalkan, tetapi Alarm & Pengingat belum aktif sehingga HP bisa menundanya beberapa menit."
+        }
     }
 
     private fun runMutation(successMessage: String, block: suspend () -> Result<Unit>) {
