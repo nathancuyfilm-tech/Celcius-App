@@ -35,14 +35,17 @@ import com.example.domain.TaskProgressStatus
 import com.example.domain.UiState
 import com.example.notifications.AppNotificationItem
 import com.example.notifications.CelciusBackgroundScheduler
+import com.example.notifications.CelciusBackgroundSyncRunner
 import com.example.notifications.CelciusNotificationCoordinator
 import com.example.notifications.CelciusNotificationEvaluator
 import com.example.notifications.CelciusNotificationHelper
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -317,6 +320,7 @@ class CelciusMainViewModel(
             if (updated.notificationsEnabled) {
                 CelciusBackgroundScheduler.ensurePeriodicSyncScheduled(appContext)
             } else {
+                CelciusBackgroundScheduler.cancelPeriodicSync(appContext)
                 CelciusBackgroundScheduler.scheduleLocalReminders(appContext, emptyList())
             }
         }
@@ -362,6 +366,21 @@ class CelciusMainViewModel(
             "Keluar atau kunci HP sekarang — notifikasi uji akan muncul dalam 10 detik."
         } else {
             "Uji dijadwalkan, tetapi Alarm & Pengingat belum aktif sehingga HP bisa menundanya beberapa menit."
+        }
+    }
+
+    fun syncNowFromServer() {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val ok = withContext(Dispatchers.IO) {
+                CelciusBackgroundSyncRunner.syncNow(appContext)
+            }
+            _isBusy.value = false
+            if (ok) {
+                _toastMessage.value = "Sinkronisasi server selesai."
+            } else {
+                _errorMessage.value = "Sinkronisasi gagal atau notifikasi nonaktif."
+            }
         }
     }
 

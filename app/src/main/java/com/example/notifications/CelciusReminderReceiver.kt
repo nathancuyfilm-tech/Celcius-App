@@ -10,10 +10,32 @@ import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class CelciusReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent == null) return
+        val appContext = context.applicationContext
+
+        if (intent.action == ACTION_BACKGROUND_SYNC) {
+            val pendingResult = goAsync()
+            val prefsRepository = UserPreferencesRepository(appContext)
+            CoroutineScope(Dispatchers.IO).launch {
+                try {
+                    withTimeoutOrNull(8_500L) {
+                        CelciusBackgroundSyncRunner.syncNow(appContext)
+                    }
+                    val settings = prefsRepository.getNotificationSettings()
+                    val hasUser = runCatching { Firebase.auth.currentUser != null }.getOrDefault(false)
+                    if (hasUser && settings.notificationsEnabled) {
+                        CelciusBackgroundScheduler.scheduleNextBackgroundSyncAlarm(appContext)
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
 
         val key = intent.getStringExtra(EXTRA_REMINDER_KEY).orEmpty()
         val notificationId = intent.getIntExtra(EXTRA_NOTIFICATION_ID, 5001)
@@ -29,7 +51,7 @@ class CelciusReminderReceiver : BroadcastReceiver() {
         // Explicit delayed test notification runs synchronously so cold wake-ups never race async I/O
         if (key.isBlank()) {
             CelciusNotificationHelper.showNotification(
-                context = context.applicationContext,
+                context = appContext,
                 notificationId = notificationId,
                 category = category,
                 title = title,
@@ -40,7 +62,6 @@ class CelciusReminderReceiver : BroadcastReceiver() {
         }
 
         val pendingResult = goAsync()
-        val appContext = context.applicationContext
         val prefsRepository = UserPreferencesRepository(appContext)
         CoroutineScope(Dispatchers.IO).launch {
             try {
@@ -79,6 +100,7 @@ class CelciusReminderReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        const val ACTION_BACKGROUND_SYNC = "com.example.notifications.ACTION_BACKGROUND_SYNC"
         const val EXTRA_REMINDER_KEY = "extra_reminder_key"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
         const val EXTRA_CATEGORY_NAME = "extra_category_name"

@@ -302,9 +302,9 @@ fun NotifikasiScreen(
                     }
                     Text(
                         text = buildString {
-                            append("Pengingat deadline & jadwal kelas memakai Alarm HP ")
+                            append("Pengingat deadline & jadwal memakai Alarm HP ")
                             append(if (canExactAlarms) "(tepat waktu aktif). " else "(waktu perkiraan sistem). ")
-                            append("Pengumuman atau tugas baru dari teman dicek berkala ±15 menit saat aplikasi ditutup.")
+                            append("Info pengumuman/tugas baru dari teman dicek otomatis oleh Alarm & sistem setiap ±15 menit saat aplikasi ditutup (untuk push instan 1 detik diperlukan server Cloud Functions/FCM).")
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -331,6 +331,16 @@ fun NotifikasiScreen(
                     )
 
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(
+                            onClick = { viewModel.syncNowFromServer() },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("sync_now_button")
+                        ) {
+                            Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Cek Info Baru Sekarang")
+                        }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !canExactAlarms) {
                             Button(
                                 onClick = {

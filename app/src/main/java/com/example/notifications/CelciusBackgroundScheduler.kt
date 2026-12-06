@@ -11,28 +11,70 @@ import android.os.Build
 
 object CelciusBackgroundScheduler {
     private const val SYNC_JOB_ID = 4201
+    private const val SYNC_ALARM_REQUEST_CODE = 999010
     private const val SYNC_INTERVAL_MS = 15L * 60_000L
     private const val ALARM_PREFS_NAME = "celcius_alarm_registry"
     private const val ALARM_CODES_KEY = "active_request_codes"
 
     fun ensurePeriodicSyncScheduled(context: Context) {
-        val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
-        val existing = scheduler.allPendingJobs.any { it.id == SYNC_JOB_ID }
-        if (existing) return
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        if (scheduler != null && scheduler.allPendingJobs.none { it.id == SYNC_JOB_ID }) {
+            val component = ComponentName(context, CelciusSyncJobService::class.java)
+            val jobInfo = JobInfo.Builder(SYNC_JOB_ID, component)
+                .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+                .setPeriodic(SYNC_INTERVAL_MS)
+                .setPersisted(true)
+                .build()
+            runCatching { scheduler.schedule(jobInfo) }
+        }
 
-        val component = ComponentName(context, CelciusSyncJobService::class.java)
-        val jobInfo = JobInfo.Builder(SYNC_JOB_ID, component)
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-            .setPeriodic(SYNC_INTERVAL_MS)
-            .setPersisted(true)
-            .build()
+        // Also keep a lightweight AlarmManager sync heartbeat for OEMs that throttle JobScheduler
+        val existingSyncAlarm = PendingIntent.getBroadcast(
+            context,
+            SYNC_ALARM_REQUEST_CODE,
+            Intent(context, CelciusReminderReceiver::class.java).apply {
+                action = CelciusReminderReceiver.ACTION_BACKGROUND_SYNC
+            },
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (existingSyncAlarm == null) {
+            scheduleNextBackgroundSyncAlarm(context, SYNC_INTERVAL_MS)
+        }
+    }
 
-        runCatching { scheduler.schedule(jobInfo) }
+    fun scheduleNextBackgroundSyncAlarm(context: Context, delayMs: Long = SYNC_INTERVAL_MS) {
+        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+        val triggerAt = System.currentTimeMillis() + delayMs.coerceAtLeast(30_000L)
+        val intent = Intent(context, CelciusReminderReceiver::class.java).apply {
+            action = CelciusReminderReceiver.ACTION_BACKGROUND_SYNC
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            SYNC_ALARM_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        scheduleWakeupAlarm(alarmManager, triggerAt, pendingIntent)
     }
 
     fun cancelPeriodicSync(context: Context) {
-        val scheduler = context.getSystemService(JobScheduler::class.java) ?: return
-        runCatching { scheduler.cancel(SYNC_JOB_ID) }
+        val scheduler = context.getSystemService(JobScheduler::class.java)
+        if (scheduler != null) {
+            runCatching { scheduler.cancel(SYNC_JOB_ID) }
+        }
+        val alarmManager = context.getSystemService(AlarmManager::class.java)
+        val pi = PendingIntent.getBroadcast(
+            context,
+            SYNC_ALARM_REQUEST_CODE,
+            Intent(context, CelciusReminderReceiver::class.java).apply {
+                action = CelciusReminderReceiver.ACTION_BACKGROUND_SYNC
+            },
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pi != null) {
+            alarmManager?.cancel(pi)
+            pi.cancel()
+        }
     }
 
     fun scheduleLocalReminders(

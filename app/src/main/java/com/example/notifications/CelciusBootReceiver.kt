@@ -10,7 +10,9 @@ class CelciusBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
         if (Firebase.auth.currentUser != null) {
-            CelciusBackgroundScheduler.ensurePeriodicSyncScheduled(context.applicationContext)
+            val appContext = context.applicationContext
+            CelciusBackgroundScheduler.ensurePeriodicSyncScheduled(appContext)
+            CelciusBackgroundScheduler.scheduleNextBackgroundSyncAlarm(appContext, 30_000L)
         }
     }
 }
