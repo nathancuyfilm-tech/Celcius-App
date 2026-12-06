@@ -36,6 +36,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.ClassModulesRepository
+import com.example.data.EmailNotificationRepository
 import com.example.data.IdentityRepository
 import com.example.data.RosterRepository
 import com.example.data.UserPreferencesRepository
@@ -110,6 +111,7 @@ fun CelciusAppRoot(
     val identityRepository = remember(db) { IdentityRepository(db = db) }
     val rosterRepository = remember(db) { RosterRepository(db = db) }
     val modulesRepository = remember(db) { ClassModulesRepository(db = db) }
+    val emailRepository = remember(db) { EmailNotificationRepository(db = db) }
     val prefsRepository = remember(appContext) { UserPreferencesRepository(appContext) }
 
     val authUser by Firebase.auth.authStateFlow().collectAsStateWithLifecycle(
@@ -215,8 +217,11 @@ fun CelciusAppRoot(
                                         identityRepository = identityRepository,
                                         rosterRepository = rosterRepository,
                                         modulesRepository = modulesRepository,
+                                        emailRepository = emailRepository,
                                         prefsRepository = prefsRepository,
                                         currentUserId = user.uid,
+                                        currentUserEmail = user.email,
+                                        className = gate.classConfig?.className ?: "Kelas C",
                                         rosterEntry = gate.roster
                                     )
                                 }

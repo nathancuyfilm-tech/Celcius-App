@@ -600,3 +600,85 @@ test("10. Documentation links allow only official Google hosts and reject lookal
     createdByUid: PDD_UID, createdByName: "Eko Prasetyo", createdAt: now, updatedAt: now,
   }));
 });
+
+test("11. Email webhook config & email subscriptions protect privacy and enforce roles", async () => {
+  await seedRosterAndClaims();
+  const adminDb = testEnv.authenticatedContext(ADMIN_UID).firestore();
+  const pddDb = testEnv.authenticatedContext(PDD_UID).firestore();
+  const bendaharaDb = testEnv.authenticatedContext(BENDAHARA_UID).firestore();
+  const anggotaDb = testEnv.authenticatedContext(ANGGOTA_UID).firestore();
+  const anggota2Db = testEnv.authenticatedContext(ANGGOTA2_UID).firestore();
+  const unclaimedDb = testEnv.authenticatedContext(UNCLAIMED_UID).firestore();
+  const now = pastDate();
+
+  // Only admin/ketua can configure email_webhook; http:// and short secrets rejected
+  await assertFails(adminDb.collection("class_meta").doc("email_webhook").set({
+    classId: CLASS_ID,
+    webhookUrl: "http://script.google.com/macros/s/abc/exec",
+    secret: "rahasia123",
+    enabled: true,
+    updatedByUid: ADMIN_UID,
+    updatedAt: now,
+  }));
+  await assertFails(pddDb.collection("class_meta").doc("email_webhook").set({
+    classId: CLASS_ID,
+    webhookUrl: "https://script.google.com/macros/s/abc/exec",
+    secret: "rahasia123",
+    enabled: true,
+    updatedByUid: PDD_UID,
+    updatedAt: now,
+  }));
+  await assertSucceeds(adminDb.collection("class_meta").doc("email_webhook").set({
+    classId: CLASS_ID,
+    webhookUrl: "https://script.google.com/macros/s/abc/exec",
+    secret: "rahasia123",
+    enabled: true,
+    updatedByUid: ADMIN_UID,
+    updatedAt: now,
+  }));
+
+  // Publishers (e.g., PDD) can read email_webhook, while anggota & bendahara cannot
+  await assertSucceeds(pddDb.collection("class_meta").doc("email_webhook").get());
+  await assertFails(anggotaDb.collection("class_meta").doc("email_webhook").get());
+  await assertFails(bendaharaDb.collection("class_meta").doc("email_webhook").get());
+
+  // Claimed member can create/update their own email subscription; invalid email or cross-user fails
+  await assertFails(anggotaDb.collection("email_subscriptions").doc(ANGGOTA_UID).set({
+    classId: CLASS_ID,
+    userId: ANGGOTA_UID,
+    email: "not-an-email",
+    fullName: "Budi Santoso",
+    enabled: true,
+    updatedAt: now,
+  }));
+  await assertFails(anggotaDb.collection("email_subscriptions").doc(ANGGOTA2_UID).set({
+    classId: CLASS_ID,
+    userId: ANGGOTA2_UID,
+    email: "citra@gmail.com",
+    fullName: "Citra Dewi",
+    enabled: true,
+    updatedAt: now,
+  }));
+  await assertFails(unclaimedDb.collection("email_subscriptions").doc(UNCLAIMED_UID).set({
+    classId: CLASS_ID,
+    userId: UNCLAIMED_UID,
+    email: "unclaimed@gmail.com",
+    fullName: "Tanpa Klaim",
+    enabled: true,
+    updatedAt: now,
+  }));
+  await assertSucceeds(anggotaDb.collection("email_subscriptions").doc(ANGGOTA_UID).set({
+    classId: CLASS_ID,
+    userId: ANGGOTA_UID,
+    email: "budi.santoso@gmail.com",
+    fullName: "Budi Santoso",
+    enabled: true,
+    updatedAt: now,
+  }));
+
+  // Ordinary members & bendahara cannot list other members' emails; publishers can list to dispatch emails
+  await assertFails(anggota2Db.collection("email_subscriptions").where("classId", "==", CLASS_ID).get());
+  await assertFails(bendaharaDb.collection("email_subscriptions").where("classId", "==", CLASS_ID).get());
+  await assertSucceeds(pddDb.collection("email_subscriptions").where("classId", "==", CLASS_ID).get());
+});
+

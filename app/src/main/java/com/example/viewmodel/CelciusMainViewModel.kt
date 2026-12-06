@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ClassModulesRepository
+import com.example.data.EmailNotificationRepository
 import com.example.data.IdentityRepository
 import com.example.data.NotificationSettings
 import com.example.data.RosterRepository
@@ -17,7 +18,10 @@ import com.example.domain.BlockedUser
 import com.example.domain.ClaimConflict
 import com.example.domain.ClassRole
 import com.example.domain.DirectoryMember
+import com.example.domain.DomainRules
 import com.example.domain.DocumentationItem
+import com.example.domain.EmailSubscription
+import com.example.domain.EmailWebhookConfig
 import com.example.domain.ForumComment
 import com.example.domain.ForumPost
 import com.example.domain.IuranLock
@@ -67,8 +71,11 @@ class CelciusMainViewModel(
     private val identityRepository: IdentityRepository,
     private val rosterRepository: RosterRepository,
     private val modulesRepository: ClassModulesRepository,
+    private val emailRepository: EmailNotificationRepository,
     private val prefsRepository: UserPreferencesRepository,
     val currentUserId: String,
+    val currentUserEmail: String?,
+    val className: String,
     val rosterEntry: RosterEntry
 ) : ViewModel() {
 
@@ -149,6 +156,18 @@ class CelciusMainViewModel(
     val lastBackgroundSync: StateFlow<Pair<Long, String>> = prefsRepository.lastBackgroundSync
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0L to "")
 
+    val myEmailSubscriptionState: StateFlow<UiState<EmailSubscription?>> =
+        emailRepository.observeMyEmailSubscription(currentUserId)
+            .toUiStateFlow("email_sub", "Gagal memuat status notifikasi email.")
+
+    val emailWebhookConfigState: StateFlow<UiState<EmailWebhookConfig?>> =
+        if (currentRole.hasPermission(Permission.MANAGE_ROSTER_ROLES)) {
+            emailRepository.observeEmailWebhookConfig()
+                .toUiStateFlow("email_cfg", "Gagal memuat pengaturan email kelas.")
+        } else {
+            MutableStateFlow(UiState.Success(null))
+        }
+
     private data class CoreUiStates(
         val ann: UiState<List<Announcement>>,
         val asg: UiState<List<Assignment>>,
@@ -207,6 +226,14 @@ class CelciusMainViewModel(
     init {
         CelciusNotificationHelper.ensureChannels(appContext)
         CelciusBackgroundScheduler.ensurePeriodicSyncScheduled(appContext)
+
+        viewModelScope.launch {
+            emailRepository.ensureDefaultEmailSubscription(
+                uid = currentUserId,
+                email = currentUserEmail,
+                fullName = currentName
+            )
+        }
 
         viewModelScope.launch {
             combine(
@@ -384,6 +411,84 @@ class CelciusMainViewModel(
         }
     }
 
+    fun toggleEmailNotifications(enabled: Boolean) {
+        runMutation(
+            if (enabled) "Notifikasi email diaktifkan untuk $currentUserEmail."
+            else "Notifikasi email dinonaktifkan."
+        ) {
+            emailRepository.setMyEmailSubscription(
+                uid = currentUserId,
+                email = currentUserEmail,
+                fullName = currentName,
+                enabled = enabled
+            )
+        }
+    }
+
+    fun saveEmailWebhookAndTest(
+        webhookUrl: String,
+        secret: String,
+        enabled: Boolean,
+        sendTest: Boolean
+    ) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            val saveRes = emailRepository.saveEmailWebhookConfig(webhookUrl, secret, enabled)
+            if (saveRes.isFailure) {
+                _isBusy.value = false
+                _errorMessage.value = saveRes.exceptionOrNull()?.message ?: "Gagal menyimpan pengaturan email."
+                return@launch
+            }
+            if (sendTest) {
+                val testRes = emailRepository.sendTestEmailWebhook(
+                    webhookUrl = webhookUrl,
+                    secret = secret,
+                    recipientEmail = currentUserEmail,
+                    className = className,
+                    senderName = currentName
+                )
+                _isBusy.value = false
+                testRes.onSuccess {
+                    _toastMessage.value = "Pengaturan disimpan & email uji coba dikirim ke ${currentUserEmail ?: "email Anda"}."
+                }.onFailure { e ->
+                    _errorMessage.value = "Pengaturan tersimpan, tetapi uji kirim gagal: ${e.message}"
+                }
+            } else {
+                _isBusy.value = false
+                _toastMessage.value = if (enabled) {
+                    "Pengaturan notifikasi email otomatis disimpan dan diaktifkan."
+                } else {
+                    "Pengaturan notifikasi email disimpan (nonaktif)."
+                }
+            }
+        }
+    }
+
+    private fun dispatchEmailInBackground(
+        categoryLabel: String,
+        title: String,
+        summary: String
+    ) {
+        viewModelScope.launch {
+            val res = emailRepository.dispatchEmailNotification(
+                className = className,
+                categoryLabel = categoryLabel,
+                title = title,
+                summary = summary,
+                authorName = currentName
+            )
+            res.onSuccess { count ->
+                if (count > 0) {
+                    _toastMessage.value = "Notifikasi email dikirim ke $count anggota."
+                }
+            }.onFailure { e ->
+                Log.w("CelciusVM:email", "Email dispatch failed", e)
+                _errorMessage.value = "Info tersimpan di aplikasi, namun email gagal dikirim: ${e.message}"
+            }
+        }
+    }
+
     private fun runMutation(successMessage: String, block: suspend () -> Result<Unit>) {
         viewModelScope.launch {
             _isBusy.value = true
@@ -455,8 +560,34 @@ class CelciusMainViewModel(
         deadline: Timestamp,
         link: String?
     ) {
-        runMutation(if (existingId == null) "Tugas ditambahkan." else "Tugas diperbarui.") {
-            modulesRepository.saveAssignment(existingId, course, title, description, deadline, link)
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            val res = modulesRepository.saveAssignment(existingId, course, title, description, deadline, link)
+            _isBusy.value = false
+            res.onSuccess {
+                _toastMessage.value = if (existingId == null) "Tugas ditambahkan." else "Tugas diperbarui."
+                if (existingId == null) {
+                    val deadlineStr = DomainRules.formatWibDateTime(deadline)
+                    val emailBody = buildString {
+                        append("Mata Kuliah: ${course.trim()}\n")
+                        append("Tenggat: $deadlineStr\n")
+                        if (description.isNotBlank()) {
+                            append("\n${description.trim()}")
+                        }
+                        if (!link.isNullOrBlank()) {
+                            append("\n\nTautan: ${link.trim()}")
+                        }
+                    }
+                    dispatchEmailInBackground(
+                        categoryLabel = "Tugas Baru",
+                        title = "${course.trim()} - ${title.trim()}",
+                        summary = emailBody
+                    )
+                }
+            }.onFailure { e ->
+                _errorMessage.value = e.message ?: "Terjadi kesalahan."
+            }
         }
     }
 
@@ -478,8 +609,23 @@ class CelciusMainViewModel(
         category: AnnouncementCategory,
         pinned: Boolean
     ) {
-        runMutation(if (existingId == null) "Pengumuman dipublikasikan." else "Pengumuman diperbarui.") {
-            modulesRepository.saveAnnouncement(existingId, title, body, category, pinned, currentName)
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            val res = modulesRepository.saveAnnouncement(existingId, title, body, category, pinned, currentName)
+            _isBusy.value = false
+            res.onSuccess {
+                _toastMessage.value = if (existingId == null) "Pengumuman dipublikasikan." else "Pengumuman diperbarui."
+                if (existingId == null) {
+                    dispatchEmailInBackground(
+                        categoryLabel = "Pengumuman (${category.label})",
+                        title = title.trim(),
+                        summary = body.trim()
+                    )
+                }
+            }.onFailure { e ->
+                _errorMessage.value = e.message ?: "Terjadi kesalahan."
+            }
         }
     }
 
@@ -556,8 +702,22 @@ class CelciusMainViewModel(
 
     // --- Community: Polls & Forum ---
     fun createPoll(question: String, options: List<String>, expiresAt: Timestamp?) {
-        runMutation("Polling dibuat.") {
-            modulesRepository.createPoll(question, options, expiresAt, currentName)
+        viewModelScope.launch {
+            _isBusy.value = true
+            _errorMessage.value = null
+            val res = modulesRepository.createPoll(question, options, expiresAt, currentName)
+            _isBusy.value = false
+            res.onSuccess {
+                _toastMessage.value = "Polling dibuat."
+                val optsText = options.map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n• ", prefix = "• ")
+                dispatchEmailInBackground(
+                    categoryLabel = "Polling Kelas",
+                    title = question.trim(),
+                    summary = "Pilihan suara:\n$optsText"
+                )
+            }.onFailure { e ->
+                _errorMessage.value = e.message ?: "Terjadi kesalahan."
+            }
         }
     }
 

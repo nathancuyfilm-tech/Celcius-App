@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.EmailNotificationRepository
 import com.example.data.NotificationSettings
 import com.example.data.NotificationWatermark
 import com.example.domain.Announcement
@@ -241,4 +242,19 @@ class CelciusDomainTest {
         assertTrue(upcomingAlarms.any { it.key.startsWith("asg_24h_asg_h3_") })
         assertTrue(upcomingAlarms.any { it.key.startsWith("asg_3h_asg_h3_") })
     }
+
+    @Test
+    fun `email notification helpers validate addresses and embed escaped secret in apps script`() {
+        assertTrue(EmailNotificationRepository.isValidEmailAddress("mahasiswa.kelas@gmail.com"))
+        assertFalse(EmailNotificationRepository.isValidEmailAddress("bukan-email"))
+        assertFalse(EmailNotificationRepository.isValidEmailAddress("  "))
+        assertFalse(EmailNotificationRepository.isValidEmailAddress(null))
+
+        val script = EmailNotificationRepository.buildAppsScriptTemplate("kunci\"rahasia")
+        assertTrue(script.contains("function doPost(e)"))
+        assertTrue(script.contains("MailApp.sendEmail"))
+        assertTrue(script.contains("bcc: chunk.join(\",\")"))
+        assertTrue(script.contains("EXPECTED_SECRET = \"kunci\\\"rahasia\""))
+    }
 }
+

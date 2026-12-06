@@ -406,3 +406,28 @@ data class MonthlyCashSummary(
     val income: Long,
     val expense: Long
 )
+
+@Keep
+@IgnoreExtraProperties
+data class EmailWebhookConfig(
+    @DocumentId val id: String = "",
+    val classId: String = DEFAULT_CLASS_ID,
+    val webhookUrl: String = "",
+    val secret: String = "",
+    val enabled: Boolean = false,
+    val updatedByUid: String = "",
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
+@Keep
+@IgnoreExtraProperties
+data class EmailSubscription(
+    @DocumentId val id: String = "",
+    val classId: String = DEFAULT_CLASS_ID,
+    val userId: String = "",
+    val email: String = "",
+    val fullName: String = "",
+    val enabled: Boolean = true,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+

@@ -361,6 +361,7 @@ class IdentityRepository(
             val uid = requireUserId()
             val batch = db.batch()
             batch.delete(db.collection("identity_claims").document(uid))
+            batch.delete(db.collection("email_subscriptions").document(uid))
             if (!rosterId.isNullOrBlank()) {
                 batch.delete(db.collection("roster_claims").document(rosterId))
             }
@@ -403,6 +404,7 @@ class IdentityRepository(
             }
             batch.delete(db.collection("users").document(uid).collection("claim_rate_limit").document("state"))
             batch.delete(db.collection("identity_claims").document(uid))
+            batch.delete(db.collection("email_subscriptions").document(uid))
             if (!rosterId.isNullOrBlank()) {
                 batch.delete(db.collection("roster_claims").document(rosterId))
             }

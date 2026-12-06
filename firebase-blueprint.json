@@ -25,6 +25,34 @@
       },
       "required": ["classId", "count", "updatedAt"]
     },
+    "EmailWebhookConfig": {
+      "title": "EmailWebhookConfig",
+      "description": "Apps Script email notification webhook settings managed by admin/ketua.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "webhookUrl": { "type": "string" },
+        "secret": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "webhookUrl", "secret", "enabled", "updatedByUid", "updatedAt"]
+    },
+    "EmailSubscription": {
+      "title": "EmailSubscription",
+      "description": "Per-member opt-in for class email notifications tied to Google login email.",
+      "type": "object",
+      "properties": {
+        "classId": { "type": "string" },
+        "userId": { "type": "string" },
+        "email": { "type": "string" },
+        "fullName": { "type": "string" },
+        "enabled": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["classId", "userId", "email", "fullName", "enabled", "updatedAt"]
+    },
     "RosterEntry": {
       "title": "RosterEntry",
       "description": "Authoritative class roster entry holding fullName, normalisedName, nimSuffix, and role.",
@@ -362,7 +390,11 @@
     },
     "/class_meta/{metaId}": {
       "schema": { "$ref": "#/entities/ClassMetaOfficers" },
-      "description": "Officer count metadata."
+      "description": "Officer count metadata and email webhook configuration."
+    },
+    "/email_subscriptions/{userId}": {
+      "schema": { "$ref": "#/entities/EmailSubscription" },
+      "description": "Per-member email notification preferences (private to owner and publishers)."
     },
     "/roster/{rosterId}": {
       "schema": { "$ref": "#/entities/RosterEntry" },

@@ -87,6 +87,12 @@ service cloud.firestore {
       );
     }
 
+    function hasAnyPublisherPermission() {
+      return hasPermission('manage_announcements') ||
+             hasPermission('manage_assignments') ||
+             hasPermission('create_polls');
+    }
+
     function isBootstrapContext() {
       return isSignedIn() &&
              !exists(/databases/$(database)/documents/class_config/main) &&
@@ -118,6 +124,29 @@ service cloud.firestore {
              getAfter(/databases/$(database)/documents/roster/$(data.primaryOfficerId)).data.role in ['ketua', 'admin'] &&
              getAfter(/databases/$(database)/documents/roster/$(data.primaryOfficerId)).data.nimSuffix is string &&
              getAfter(/databases/$(database)/documents/roster/$(data.primaryOfficerId)).data.nimSuffix.matches('^[0-9]{2,6}$');
+    }
+
+    function isValidEmailWebhook(data) {
+      return data.keys().hasAll(['classId', 'webhookUrl', 'secret', 'enabled', 'updatedByUid', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'webhookUrl', 'secret', 'enabled', 'updatedByUid', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             isValidHttpsUrl(data.webhookUrl) &&
+             data.secret is string && data.secret.size() >= 4 && data.secret.size() <= 120 &&
+             data.enabled is bool &&
+             data.updatedByUid == request.auth.uid &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidEmailSubscription(data, uid) {
+      return data.keys().hasAll(['classId', 'userId', 'email', 'fullName', 'enabled', 'updatedAt']) &&
+             data.keys().hasOnly(['classId', 'userId', 'email', 'fullName', 'enabled', 'updatedAt']) &&
+             data.classId == 'kelas_c' &&
+             data.userId == uid &&
+             data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+             data.email.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') &&
+             data.fullName is string && data.fullName.size() >= 2 && data.fullName.size() <= 80 &&
+             data.enabled is bool &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidRoster(data) {
@@ -429,12 +458,33 @@ service cloud.firestore {
     }
 
     match /class_meta/{metaId} {
-      allow get: if isSignedIn() && metaId == 'officers';
+      allow get: if (isSignedIn() && metaId == 'officers') ||
+                    (metaId == 'email_webhook' && hasAnyPublisherPermission());
       allow list: if false;
-      allow create, update: if metaId == 'officers' &&
+      allow create, update: if (metaId == 'officers' &&
                                (isOfficer() || isBootstrapContext()) &&
-                               isValidClassMetaOfficers(incoming());
-      allow delete: if false;
+                               isValidClassMetaOfficers(incoming())) ||
+                              (metaId == 'email_webhook' &&
+                               isOfficer() &&
+                               isValidEmailWebhook(incoming()));
+      allow delete: if metaId == 'email_webhook' && isOfficer();
+    }
+
+    match /email_subscriptions/{uid} {
+      allow get: if isValidId(uid) && (
+        (isSignedIn() && request.auth.uid == uid) ||
+        hasAnyPublisherPermission()
+      );
+      allow list: if hasAnyPublisherPermission() && resource.data.classId == 'kelas_c';
+      allow create, update: if isSignedIn() &&
+                               request.auth.uid == uid &&
+                               hasValidClaim() &&
+                               isValidId(uid) &&
+                               isValidEmailSubscription(incoming(), uid);
+      allow delete: if isValidId(uid) && (
+        (isSignedIn() && request.auth.uid == uid) ||
+        isOfficer()
+      );
     }
 
     match /roster/{rosterId} {

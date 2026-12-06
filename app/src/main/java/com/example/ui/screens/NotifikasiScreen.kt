@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -32,13 +33,17 @@ import androidx.compose.material.icons.automirrored.outlined.Announcement
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.outlined.Alarm
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DoneAll
+import androidx.compose.material.icons.outlined.Email
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.HowToVote
+import androidx.compose.material.icons.outlined.MarkEmailRead
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsNone
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.Schedule
+import androidx.compose.material.icons.outlined.Send
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.Button
@@ -48,21 +53,26 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -70,7 +80,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.data.EmailNotificationRepository
 import com.example.domain.DomainRules
+import com.example.domain.Permission
+import com.example.domain.UiState
 import com.example.notifications.AppNotificationItem
 import com.example.notifications.CelciusBackgroundScheduler
 import com.example.notifications.CelciusNotificationHelper
@@ -89,11 +102,15 @@ fun NotifikasiScreen(
     onNavigateToRoute: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val settings by viewModel.notificationSettings.collectAsStateWithLifecycle()
     val inbox by viewModel.notificationInbox.collectAsStateWithLifecycle()
     val unreadCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val lastBackgroundSync by viewModel.lastBackgroundSync.collectAsStateWithLifecycle()
+    val myEmailSubState by viewModel.myEmailSubscriptionState.collectAsStateWithLifecycle()
+    val emailWebhookConfigState by viewModel.emailWebhookConfigState.collectAsStateWithLifecycle()
+    val canManageEmailWebhook = viewModel.currentRole.hasPermission(Permission.MANAGE_ROSTER_ROLES)
 
     val powerManager = remember(context) { context.getSystemService(PowerManager::class.java) }
     var hasOsPermission by remember {
@@ -238,6 +255,228 @@ fun NotifikasiScreen(
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text("Uji Saat Keluar (10 detik)")
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            val myEmail = viewModel.currentUserEmail.orEmpty()
+            val hasValidEmail = EmailNotificationRepository.isValidEmailAddress(myEmail)
+            val remoteSub = (myEmailSubState as? UiState.Success)?.data
+            val emailEnabled = hasValidEmail && (remoteSub?.enabled ?: true)
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = if (emailEnabled) Icons.Outlined.MarkEmailRead else Icons.Outlined.Email,
+                                contentDescription = null,
+                                tint = if (emailEnabled) CelciusSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column {
+                                Text("Notifikasi Email", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = if (hasValidEmail) myEmail else "Email login Google belum tersedia",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Surface(
+                            color = (if (emailEnabled) CelciusSuccess else CelciusWarning).copy(alpha = 0.14f),
+                            shape = MaterialTheme.shapes.small
+                        ) {
+                            Text(
+                                text = if (emailEnabled) "Aktif" else "Nonaktif",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (emailEnabled) CelciusSuccess else CelciusWarning,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Setiap ada pengumuman, tugas kuliah, atau polling baru di Celcius, pemberitahuan dapat dikirim otomatis ke email Google Anda meski aplikasi sedang ditutup.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    NotificationToggleRow(
+                        label = "Kirim pemberitahuan ke email saya",
+                        subtitle = "Email anggota dijaga privat dan dikirim lewat BCC",
+                        checked = emailEnabled,
+                        enabled = hasValidEmail,
+                        testTag = "notif_email_switch",
+                        onCheckedChange = { checked -> viewModel.toggleEmailNotifications(checked) }
+                    )
+                }
+            }
+        }
+
+        if (canManageEmailWebhook) {
+            item {
+                val remoteWebhook = (emailWebhookConfigState as? UiState.Success)?.data
+                var webhookUrlInput by rememberSaveable { mutableStateOf("") }
+                var secretInput by rememberSaveable { mutableStateOf("celcius2026") }
+                var webhookEnabled by rememberSaveable { mutableStateOf(true) }
+                var hasSyncedWebhook by rememberSaveable { mutableStateOf(false) }
+
+                LaunchedEffect(remoteWebhook) {
+                    if (remoteWebhook != null && !hasSyncedWebhook) {
+                        webhookUrlInput = remoteWebhook.webhookUrl
+                        secretInput = remoteWebhook.secret
+                        webhookEnabled = remoteWebhook.enabled
+                        hasSyncedWebhook = true
+                    }
+                }
+
+                val isWebhookActive = remoteWebhook?.enabled == true && remoteWebhook.webhookUrl.isNotBlank()
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Send,
+                                    contentDescription = null,
+                                    tint = if (isWebhookActive) CelciusSuccess else MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text("Pengaturan Email Otomatis", style = MaterialTheme.typography.titleMedium)
+                                    Text(
+                                        text = "Khusus Admin / Ketua Kelas (via Google Apps Script gratis)",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = (if (isWebhookActive) CelciusSuccess else CelciusWarning).copy(alpha = 0.14f),
+                                shape = MaterialTheme.shapes.small
+                            ) {
+                                Text(
+                                    text = if (isWebhookActive) "Terhubung" else "Belum Aktif",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isWebhookActive) CelciusSuccess else CelciusWarning,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Text(
+                            text = "Cara aktivasi (1 kali saja):\n" +
+                                "1. Buka script.google.com → Project baru.\n" +
+                                "2. Tekan \"Salin Skrip Google Apps Script\" di bawah, hapus kode lama, lalu tempel.\n" +
+                                "3. Klik Terapkan (Deploy) → Deployment baru → Jenis: Aplikasi Web (Web app).\n" +
+                                "4. Atur 'Yang memiliki akses (Who has access)' ke 'Siapa saja (Anyone)'.\n" +
+                                "5. Salin URL Web App (/exec) ke kolom di bawah lalu tekan Simpan & Uji.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        OutlinedTextField(
+                            value = webhookUrlInput,
+                            onValueChange = { webhookUrlInput = it },
+                            label = { Text("URL Web App Google Apps Script") },
+                            placeholder = { Text("https://script.google.com/macros/s/.../exec") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("email_webhook_url_input")
+                        )
+
+                        OutlinedTextField(
+                            value = secretInput,
+                            onValueChange = { secretInput = it },
+                            label = { Text("Kunci Rahasia") },
+                            placeholder = { Text("Minimal 4 karakter, harus sama dengan skrip") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("email_webhook_secret_input")
+                        )
+
+                        NotificationToggleRow(
+                            label = "Aktifkan pengiriman email otomatis",
+                            subtitle = "Kirim email ke anggota setiap ada pengumuman/tugas/polling baru",
+                            checked = webhookEnabled,
+                            enabled = true,
+                            testTag = "email_webhook_enabled_switch",
+                            onCheckedChange = { checked -> webhookEnabled = checked }
+                        )
+
+                        OutlinedButton(
+                            onClick = {
+                                val script = EmailNotificationRepository.buildAppsScriptTemplate(secretInput)
+                                clipboardManager.setText(AnnotatedString(script))
+                                Toast.makeText(
+                                    context,
+                                    "Skrip Google Apps Script disalin ke clipboard.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("copy_apps_script_button")
+                        ) {
+                            Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Salin Skrip Google Apps Script")
+                        }
+
+                        Button(
+                            onClick = {
+                                viewModel.saveEmailWebhookAndTest(
+                                    webhookUrl = webhookUrlInput,
+                                    secret = secretInput,
+                                    enabled = webhookEnabled,
+                                    sendTest = true
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("save_test_email_webhook_button")
+                        ) {
+                            Icon(Icons.Outlined.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Simpan & Uji Kirim Email")
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.saveEmailWebhookAndTest(
+                                    webhookUrl = webhookUrlInput,
+                                    secret = secretInput,
+                                    enabled = webhookEnabled,
+                                    sendTest = false
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("save_email_webhook_button")
+                        ) {
+                            Text("Simpan Pengaturan Saja")
                         }
                     }
                 }
